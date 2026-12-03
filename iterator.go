@@ -101,27 +101,15 @@ func (it *EntryInfoIterator) SetNext() bool {
 }
 
 func (it *EntryInfoIterator) setCurrentEntry() bool {
-	var entryNotFound = false
-	entry, err := it.cache.shards[it.currentShard].getEntry(it.elements[it.currentIndex])
-
-	if err == ErrEntryNotFound {
+	shard := it.cache.shards[it.currentShard]
+	entry := shard.getEntryInfo(it.elements[it.currentIndex])
+	if entry.err == ErrEntryNotFound {
 		it.currentEntryInfo = emptyEntryInfo
-		entryNotFound = true
-	} else if err != nil {
-		it.currentEntryInfo = EntryInfo{
-			err: err,
-		}
-	} else {
-		it.currentEntryInfo = EntryInfo{
-			timestamp: readTimestampFromEntry(entry),
-			hash:      readHashFromEntry(entry),
-			key:       readKeyFromEntry(entry),
-			value:     readEntry(entry),
-			err:       err,
-		}
+		return true
 	}
 
-	return entryNotFound
+	it.currentEntryInfo = entry
+	return false
 }
 
 func newIterator(cache *BigCache) *EntryInfoIterator {

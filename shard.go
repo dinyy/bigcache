@@ -321,17 +321,22 @@ func (s *cacheShard) cleanUp(currentTimestamp uint64) {
 	s.lock.Unlock()
 }
 
-func (s *cacheShard) getEntry(hashedKey uint64) ([]byte, error) {
+func (s *cacheShard) getEntryInfo(hashedKey uint64) EntryInfo {
 	s.lock.RLock()
+	defer s.lock.RUnlock()
 
 	entry, err := s.getWrappedEntry(hashedKey)
-	// copy entry
-	newEntry := make([]byte, len(entry))
-	copy(newEntry, entry)
+	if err != nil {
+		return EntryInfo{err: err}
+	}
 
-	s.lock.RUnlock()
-
-	return newEntry, err
+	// Copy the key and value separately so either can outlive the other and the queue.
+	return EntryInfo{
+		timestamp: readTimestampFromEntry(entry),
+		hash:      readHashFromEntry(entry),
+		key:       readKeyFromEntry(entry),
+		value:     readEntry(entry),
+	}
 }
 
 func (s *cacheShard) copyHashedKeys() (keys []uint64, next int) {
