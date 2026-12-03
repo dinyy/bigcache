@@ -142,8 +142,6 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 	if previousIndex := s.hashmap[hashedKey]; previousIndex != 0 {
 		if previousEntry, err := s.entries.Get(int(previousIndex)); err == nil {
 			resetHashFromEntry(previousEntry)
-			//remove hashkey
-			delete(s.hashmap, hashedKey)
 		}
 	}
 
@@ -162,6 +160,8 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 			return nil
 		}
 		if s.removeOldestEntry(NoSpace) != nil {
+			// The previous entry was invalidated and has no replacement.
+			delete(s.hashmap, hashedKey)
 			s.lock.Unlock()
 			return errors.New("entry is bigger than max shard size")
 		}
@@ -191,12 +191,6 @@ func (s *cacheShard) addNewWithoutLock(key string, hashedKey uint64, entry []byt
 }
 
 func (s *cacheShard) setWrappedEntryWithoutLock(currentTimestamp uint64, w []byte, hashedKey uint64) error {
-	if previousIndex := s.hashmap[hashedKey]; previousIndex != 0 {
-		if previousEntry, err := s.entries.Get(int(previousIndex)); err == nil {
-			resetHashFromEntry(previousEntry)
-		}
-	}
-
 	if !s.cleanEnabled {
 		if oldestEntry, err := s.entries.Peek(); err == nil {
 			s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
@@ -234,7 +228,7 @@ func (s *cacheShard) append(key string, hashedKey uint64, entry []byte) error {
 	currentTimestamp := uint64(s.clock.Epoch())
 
 	w := appendToWrappedEntry(currentTimestamp, wrappedEntry, entry, &s.entryBuffer)
-
+	resetHashFromEntry(wrappedEntry)
 	err = s.setWrappedEntryWithoutLock(currentTimestamp, w, hashedKey)
 	s.lock.Unlock()
 
