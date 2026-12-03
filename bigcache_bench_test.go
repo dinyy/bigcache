@@ -113,6 +113,74 @@ func BenchmarkUpdateExisting(b *testing.B) {
 	}
 }
 
+func BenchmarkAppendHit(b *testing.B) {
+	for _, size := range []int{64, 4096, 32 << 10} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			const entries = 1024
+			entrySize := max(1024, size)
+			cache, err := New(context.Background(), Config{
+				Shards:             1,
+				LifeWindow:         time.Hour,
+				MaxEntriesInWindow: entries,
+				MaxEntrySize:       entrySize,
+				HardMaxCacheSize:   entries * entrySize >> 20,
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _ = cache.Close() })
+			var keys [256]string
+			for i := range keys {
+				keys[i] = fmt.Sprintf("%016x", i)
+			}
+			value := blob('v', size)
+			suffix := blob('s', 16)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for done := 0; done < b.N; {
+				b.StopTimer()
+				batch := keys[:min(len(keys), b.N-done)]
+				for _, key := range batch {
+					if err := cache.Set(key, value); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.StartTimer()
+				for _, key := range batch {
+					if err := cache.Append(key, suffix); err != nil {
+						b.Fatal(err)
+					}
+				}
+				done += len(batch)
+			}
+			b.StopTimer()
+			if hits := cache.Stats().Hits; hits != int64(b.N) {
+				b.Fatalf("got %d hits in %d appends", hits, b.N)
+			}
+		})
+	}
+}
+
+func BenchmarkNewCache(b *testing.B) {
+	config := Config{
+		Shards:             1024,
+		LifeWindow:         time.Hour,
+		MaxEntriesInWindow: 10 * 1024,
+		MaxEntrySize:       500,
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		cache, err := New(context.Background(), config)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := cache.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkAppendMiss(b *testing.B) {
 	for _, size := range []int{4096, 32 << 10} {
 		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {

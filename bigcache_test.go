@@ -1400,6 +1400,54 @@ func TestWriteValueAcrossEvictionCallback(t *testing.T) {
 	}
 }
 
+func TestAppendHitAcrossEvictions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		time   int64
+		reason RemoveReason
+	}{
+		{"no-space", 1, NoSpace},
+		{"expired", 3, Expired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &mockedClock{}
+			suffix := []byte("suffix")
+			calls := 0
+			cache, err := newBigCache(context.Background(), Config{
+				Shards:             1,
+				LifeWindow:         2 * time.Second,
+				MaxEntriesInWindow: 1024,
+				MaxEntrySize:       1024,
+				HardMaxCacheSize:   1,
+				OnRemoveWithReason: func(key string, _ []byte, reason RemoveReason) {
+					calls++
+					assertEqual(t, "other", key)
+					assertEqual(t, tc.reason, reason)
+					copy(suffix, "mutate")
+				},
+			}, clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cache.Close() })
+			original := bytes.Repeat([]byte("01234567"), 75<<10)
+			noError(t, cache.Set("other", make([]byte, 128<<10)))
+			noError(t, cache.Set("key", original))
+			clock.set(tc.time)
+			noError(t, cache.Append("key", suffix))
+			assertEqual(t, 1, calls)
+			clear(suffix)
+			got, info, err := cache.GetWithInfo("key")
+			noError(t, err)
+			if len(got) != len(original)+6 || !bytes.Equal(got[:len(original)], original) || string(got[len(original):]) != "suffix" {
+				t.Fatalf("unexpected appended value of length %d", len(got))
+			}
+			assertEqual(t, RemoveReason(0), info.EntryStatus)
+			assertEqual(t, 1, cache.Len())
+		})
+	}
+}
+
 func TestOversizedOverwriteRemovesOldIndex(t *testing.T) {
 	cache, err := New(context.Background(), Config{
 		Shards:           1,
