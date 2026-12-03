@@ -61,6 +61,56 @@ func BenchmarkAppendToCache(b *testing.B) {
 	}
 }
 
+func BenchmarkUpdateExisting(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		appends int
+	}{
+		{"Set", 0},
+		{"SetThen7Appends", 7},
+	} {
+		for _, size := range []int{64, 4096} {
+			b.Run(fmt.Sprintf("%s/%dB", tc.name, size), func(b *testing.B) {
+				cache, err := New(context.Background(), Config{
+					Shards:             16,
+					LifeWindow:         time.Hour,
+					MaxEntriesInWindow: 4096,
+					MaxEntrySize:       4096,
+					HardMaxCacheSize:   16,
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() { _ = cache.Close() })
+
+				value := blob('v', size)
+				suffix := blob('s', 16)
+				var keys [128]string
+				for i := range keys {
+					keys[i] = fmt.Sprintf("%016x", i)
+					if err := cache.Set(keys[i], value); err != nil {
+						b.Fatal(err)
+					}
+				}
+
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					key := keys[i%len(keys)]
+					if err := cache.Set(key, value); err != nil {
+						b.Fatal(err)
+					}
+					for range tc.appends {
+						if err := cache.Append(key, suffix); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkReadFromCache(b *testing.B) {
 	for _, shards := range []int{1, 512, 1024, 8192} {
 		b.Run(fmt.Sprintf("%d-shards", shards), func(b *testing.B) {

@@ -1350,6 +1350,32 @@ func TestCache_SetWithoutCleanWindow(t *testing.T) {
 	}
 }
 
+func TestOversizedOverwriteRemovesOldIndex(t *testing.T) {
+	cache, err := New(context.Background(), Config{
+		Shards:           1,
+		LifeWindow:       time.Hour,
+		MaxEntrySize:     64,
+		HardMaxCacheSize: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+
+	noError(t, cache.Set("key", []byte("old")))
+	if err := cache.Set("key", make([]byte, 1<<20)); err == nil {
+		t.Fatal("oversized overwrite succeeded")
+	}
+	_, err = cache.Get("key")
+	assertEqual(t, ErrEntryNotFound, err)
+	assertEqual(t, 0, cache.Len())
+
+	noError(t, cache.Set("key", []byte("new")))
+	value, err := cache.Get("key")
+	noError(t, err)
+	assertEqual(t, []byte("new"), value)
+}
+
 func TestCache_RepeatedSetWithBiggerEntry(t *testing.T) {
 
 	opt := DefaultConfig(time.Second)

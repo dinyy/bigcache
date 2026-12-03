@@ -2,11 +2,31 @@ package queue
 
 import (
 	"bytes"
+	"fmt"
 	"path"
 	"reflect"
 	"runtime"
 	"testing"
 )
+
+func BenchmarkQueuePushPop(b *testing.B) {
+	for _, size := range []int{64, 4096} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			q := NewBytesQueue(2*size, 0, false)
+			data := make([]byte, size)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := q.Push(data); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := q.Pop(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func TestPushAndPop(t *testing.T) {
 	t.Parallel()
