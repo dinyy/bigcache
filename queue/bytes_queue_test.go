@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"path"
@@ -72,6 +73,59 @@ func TestReserve(t *testing.T) {
 	noError(t, err)
 	assertEqual(t, want, got)
 	assertEqual(t, want, pop(q))
+}
+
+func TestReserveWithPrefixFromPoppedEntry(t *testing.T) {
+	for _, size := range []int{126, 16381} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			// Popping the only entry reuses its index. Adding a byte widens
+			// the length header into the first byte of the old payload.
+			q := NewBytesQueue(getNeededSize(size+1)+leftMarginIndex, 0, false)
+			want := bytes.Repeat([]byte{'x'}, size)
+			_, err := q.Push(want)
+			noError(t, err)
+			prefix, err := q.Pop()
+			noError(t, err)
+			index, dst, err := q.ReserveWithPrefix(size+1, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst[size] = '!'
+			got, err := q.Get(index)
+			noError(t, err)
+			if !bytes.Equal(got, append(want, '!')) {
+				t.Fatal("overlapping reservation corrupted the prefix")
+			}
+		})
+	}
+}
+
+func TestReserveWithPrefixAcrossGrowth(t *testing.T) {
+	q := NewBytesQueue(8, 0, false)
+	i, err := q.Push([]byte("old"))
+	noError(t, err)
+	prefix, err := q.Get(i)
+	noError(t, err)
+	if _, dst, err := q.ReserveWithPrefix(2, prefix); err != errInvalidSize || dst != nil {
+		t.Fatalf("short reservation returned %d bytes and error %v", len(dst), err)
+	}
+	_, dst, err := q.ReserveWithPrefix(6, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(dst[len(prefix):], "new")
+	assertEqual(t, []byte("old"), pop(q))
+	assertEqual(t, []byte("oldnew"), pop(q))
+}
+
+func TestReservedHeaderSizeMatchesEncoding(t *testing.T) {
+	var header [binary.MaxVarintLen32]byte
+	for _, size := range []int{0, 126, 127, 16381, 16382, 2097148, 2097149, 268435451, 268435452} {
+		blockSize := getNeededSize(size)
+		if got := binary.PutUvarint(header[:], uint64(blockSize)); got != blockSize-size {
+			t.Fatalf("entry of %d bytes reserved %d header bytes, encoded %d", size, blockSize-size, got)
+		}
+	}
 }
 
 func TestPushAtHeaderSizeBoundaries(t *testing.T) {

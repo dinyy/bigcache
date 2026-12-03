@@ -87,8 +87,7 @@ func (q *BytesQueue) Reset() {
 // Push copies entry at the end of queue and moves tail pointer. Allocates more space if needed.
 // Returns index for pushed data or error if maximum size queue limit is reached.
 func (q *BytesQueue) Push(data []byte) (int, error) {
-	index, dst, err := q.Reserve(len(data))
-	copy(dst, data) // A failed reservation returns a nil destination.
+	index, _, err := q.ReserveWithPrefix(len(data), data)
 	return index, err
 }
 
@@ -96,9 +95,17 @@ func (q *BytesQueue) Push(data []byte) (int, error) {
 // The caller must fill the entire slice before using the queue again. The slice may
 // contain previous contents and is valid only until the next queue mutation.
 func (q *BytesQueue) Reserve(length int) (int, []byte, error) {
+	return q.ReserveWithPrefix(length, nil)
+}
+
+// ReserveWithPrefix reserves an entry of length bytes and copies prefix to its
+// beginning. The caller must fill the remainder before using the queue again.
+// A prefix from Get, Peek or Pop may be reused across pops until the next
+// successful write or Reset, including when this reservation overlaps it.
+func (q *BytesQueue) ReserveWithPrefix(length int, prefix []byte) (int, []byte, error) {
 	neededSize := getNeededSize(length)
 	// Queue record lengths use at most five varint bytes.
-	if length < 0 || neededSize < length || uint64(neededSize) >= 1<<(7*binary.MaxVarintLen32) {
+	if length < len(prefix) || neededSize < length || uint64(neededSize) >= 1<<(7*binary.MaxVarintLen32) {
 		return -1, nil, errInvalidSize
 	}
 
@@ -113,7 +120,14 @@ func (q *BytesQueue) Reserve(length int) (int, []byte, error) {
 	}
 
 	index := q.tail
-	return index, q.reserveBlock(neededSize), nil
+	block := q.reserveBlock(neededSize)
+	dst := block[neededSize-length:]
+	if len(prefix) != 0 {
+		// The new length header can overlap the prefix of a popped entry.
+		copy(dst, prefix)
+	}
+	binary.PutUvarint(block, uint64(neededSize))
+	return index, dst, nil
 }
 
 func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
@@ -140,7 +154,9 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 		if q.tail <= q.head {
 			if q.tail != q.head {
 				// A zero-filled record bridges the unused gap after growth.
-				clear(q.reserveBlock(q.head - q.tail))
+				padding := q.reserveBlock(q.head - q.tail)
+				headerSize := binary.PutUvarint(padding, uint64(len(padding)))
+				clear(padding[headerSize:])
 			}
 
 			q.head = leftMarginIndex
@@ -156,9 +172,9 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 }
 
 func (q *BytesQueue) reserveBlock(blockSize int) []byte {
-	block := q.array[q.tail : q.tail+blockSize]
-	headerSize := binary.PutUvarint(block, uint64(blockSize))
-	q.tail += blockSize
+	end := q.tail + blockSize
+	block := q.array[q.tail:end:end]
+	q.tail = end
 
 	if q.tail > q.head {
 		q.rightMargin = q.tail
@@ -166,7 +182,7 @@ func (q *BytesQueue) reserveBlock(blockSize int) []byte {
 	q.full = q.tail == q.head
 
 	q.count++
-	return block[headerSize:blockSize:blockSize]
+	return block
 }
 
 // Pop reads the oldest entry from queue and moves head pointer to the next one

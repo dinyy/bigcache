@@ -1448,30 +1448,62 @@ func TestAppendHitAcrossEvictions(t *testing.T) {
 	}
 }
 
-func TestOversizedOverwriteRemovesOldIndex(t *testing.T) {
+func TestAppendRestartsAfterOverwrite(t *testing.T) {
 	cache, err := New(context.Background(), Config{
-		Shards:           1,
-		LifeWindow:       time.Hour,
-		MaxEntrySize:     64,
-		HardMaxCacheSize: 1,
+		Shards:       1,
+		LifeWindow:   time.Hour,
+		MaxEntrySize: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 
-	noError(t, cache.Set("key", []byte("old")))
-	if err := cache.Set("key", make([]byte, 1<<20)); err == nil {
-		t.Fatal("oversized overwrite succeeded")
+	for _, value := range []string{"first", "replacement"} {
+		noError(t, cache.Set("key", []byte(value)))
+		for _, suffix := range []string{"1", "2", "3"} {
+			noError(t, cache.Append("key", []byte(suffix)))
+		}
+		got, err := cache.Get("key")
+		noError(t, err)
+		assertEqual(t, value+"123", string(got))
 	}
-	_, err = cache.Get("key")
-	assertEqual(t, ErrEntryNotFound, err)
-	assertEqual(t, 0, cache.Len())
+}
 
-	noError(t, cache.Set("key", []byte("new")))
-	value, err := cache.Get("key")
-	noError(t, err)
-	assertEqual(t, []byte("new"), value)
+func TestOversizedOverwriteRemovesOldIndex(t *testing.T) {
+	for _, method := range []struct {
+		name  string
+		write func(*BigCache, string, []byte) error
+	}{
+		{"Set", (*BigCache).Set},
+		{"Append", (*BigCache).Append},
+	} {
+		t.Run(method.name, func(t *testing.T) {
+			cache, err := New(context.Background(), Config{
+				Shards:           1,
+				LifeWindow:       time.Hour,
+				MaxEntrySize:     64,
+				HardMaxCacheSize: 1,
+				StatsEnabled:     true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cache.Close() })
+			noError(t, cache.Set("key", []byte("old")))
+			if err := method.write(cache, "key", make([]byte, 1<<20)); err == nil {
+				t.Fatal("oversized write succeeded")
+			}
+			_, err = cache.Get("key")
+			assertEqual(t, ErrEntryNotFound, err)
+			assertEqual(t, 0, cache.Len())
+			assertEqual(t, uint32(0), cache.KeyMetadata("key").RequestCount)
+			noError(t, method.write(cache, "key", []byte("new")))
+			value, err := cache.Get("key")
+			noError(t, err)
+			assertEqual(t, []byte("new"), value)
+		})
+	}
 }
 
 func TestCache_RepeatedSetWithBiggerEntry(t *testing.T) {

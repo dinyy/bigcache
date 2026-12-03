@@ -15,11 +15,14 @@ type Metadata struct {
 }
 
 type cacheShard struct {
-	hashmap     map[uint64]uint64
-	entries     queue.BytesQueue
-	lock        sync.RWMutex
-	entryBuffer []byte
-	onRemove    onRemoveCallback
+	hashmap  map[uint64]uint64
+	entries  queue.BytesQueue
+	lock     sync.RWMutex
+	onRemove onRemoveCallback
+
+	// A run of hits on the same key can reuse its buffered key and value.
+	lastAppendHash uint64
+	appendBuffer   []byte
 
 	isVerbose    bool
 	statsEnabled bool
@@ -155,6 +158,7 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 }
 
 func (s *cacheShard) addNewWithoutLock(currentTimestamp uint64, key string, hashedKey uint64, entry []byte) error {
+	s.lastAppendHash = 0
 	if !s.cleanEnabled {
 		if oldestEntry, err := s.entries.Peek(); err == nil {
 			s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
@@ -165,9 +169,7 @@ func (s *cacheShard) addNewWithoutLock(currentTimestamp uint64, key string, hash
 	index, dst, err := s.entries.Reserve(size)
 	if err != nil && s.onRemove != nil {
 		// A NoSpace callback can mutate the caller's slice before the retry.
-		snapshot := resizeEntryBuffer(len(entry), &s.entryBuffer)
-		copy(snapshot, entry)
-		entry = snapshot
+		entry = s.snapshotForCallback(entry)
 	}
 	for err != nil {
 		if s.removeOldestEntry(NoSpace) != nil {
@@ -180,19 +182,53 @@ func (s *cacheShard) addNewWithoutLock(currentTimestamp uint64, key string, hash
 	return nil
 }
 
-func (s *cacheShard) setWrappedEntryWithoutLock(currentTimestamp uint64, w []byte, hashedKey uint64) error {
+func (s *cacheShard) snapshotForCallback(entry []byte) []byte {
+	snapshot := append(s.appendBuffer[:0], entry...)
+	// A callback snapshot can use the storage, but is not a buffered cache record.
+	s.appendBuffer = snapshot[:0]
+	return snapshot
+}
+
+func (s *cacheShard) appendToEntryWithoutLock(currentTimestamp, hashedKey uint64, previous, suffix []byte) error {
+	prefix := previous
+	if hashedKey != 0 && s.lastAppendHash == hashedKey {
+		// Consecutive appends can extend the same buffer and copy it once to the ring.
+		if len(s.appendBuffer) == 0 {
+			s.appendBuffer = append(s.appendBuffer, previous...)
+		}
+		s.appendBuffer = append(s.appendBuffer, suffix...)
+		prefix = s.appendBuffer
+		suffix = nil
+	} else {
+		s.appendBuffer = s.appendBuffer[:0]
+		if s.onRemove != nil {
+			// An expiry or capacity callback may modify the caller's suffix.
+			suffix = s.snapshotForCallback(suffix)
+		}
+	}
+	resetHashFromEntry(previous)
 	if !s.cleanEnabled {
 		if oldestEntry, err := s.entries.Peek(); err == nil {
 			s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
 		}
 	}
 
+	size := len(prefix) + len(suffix)
 	for {
-		if index, err := s.entries.Push(w); err == nil {
+		if index, dst, err := s.entries.ReserveWithPrefix(size, prefix); err == nil {
+			writeTimestampAndHash(dst, currentTimestamp, hashedKey)
+			copy(dst[len(prefix):], suffix)
 			s.hashmap[hashedKey] = uint64(index)
+			s.lastAppendHash = hashedKey
 			return nil
 		}
 		if s.removeOldestEntry(NoSpace) != nil {
+			s.lastAppendHash = 0
+			s.appendBuffer = nil
+			delete(s.hashmap, hashedKey)
+			if s.statsEnabled {
+				delete(s.hashmapStats, hashedKey)
+			}
 			return errors.New("entry is bigger than max shard size")
 		}
 	}
@@ -215,11 +251,7 @@ func (s *cacheShard) append(key string, hashedKey uint64, entry []byte) error {
 		return err
 	}
 
-	currentTimestamp := uint64(s.clock.Epoch())
-
-	w := appendToWrappedEntry(currentTimestamp, wrappedEntry, entry, &s.entryBuffer)
-	resetHashFromEntry(wrappedEntry)
-	err = s.setWrappedEntryWithoutLock(currentTimestamp, w, hashedKey)
+	err = s.appendToEntryWithoutLock(uint64(s.clock.Epoch()), hashedKey, wrappedEntry, entry)
 	s.lock.Unlock()
 
 	return err
@@ -366,7 +398,8 @@ func (s *cacheShard) reset(config Config) {
 	s.lock.Lock()
 	s.hashmap = make(map[uint64]uint64, config.initialShardSize())
 	s.hashmapStats = make(map[uint64]uint32, hashmapStatsCapacity)
-	s.entryBuffer = make([]byte, config.MaxEntrySize+headersSizeInBytes)
+	s.appendBuffer = nil
+	s.lastAppendHash = 0
 	s.entries.Reset()
 	s.lock.Unlock()
 }
@@ -465,7 +498,6 @@ func initNewShard(config Config, callback onRemoveCallback, clock clock) *cacheS
 		hashmap:      make(map[uint64]uint64, config.initialShardSize()),
 		hashmapStats: make(map[uint64]uint32, hashmapStatsCapacity),
 		entries:      *queue.NewBytesQueue(bytesQueueInitialCapacity, maximumShardSizeInBytes, config.Verbose),
-		entryBuffer:  make([]byte, config.MaxEntrySize+headersSizeInBytes),
 		onRemove:     callback,
 
 		isVerbose:    config.Verbose,
