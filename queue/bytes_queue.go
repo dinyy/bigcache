@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/binary"
 	"log"
+	"math"
 	"time"
 )
 
@@ -18,6 +19,7 @@ var (
 	errInvalidIndex     = &queueError{"Index must be greater than zero. Invalid index."}
 	errIndexOutOfBounds = &queueError{"Index out of range"}
 	errFullQueue        = &queueError{"Full queue. Maximum size limit reached."}
+	errInvalidSize      = &queueError{"Invalid entry size."}
 )
 
 // BytesQueue is a non-thread safe queue type of fifo based on bytes array.
@@ -85,23 +87,33 @@ func (q *BytesQueue) Reset() {
 // Push copies entry at the end of queue and moves tail pointer. Allocates more space if needed.
 // Returns index for pushed data or error if maximum size queue limit is reached.
 func (q *BytesQueue) Push(data []byte) (int, error) {
-	neededSize := getNeededSize(len(data))
+	index, dst, err := q.Reserve(len(data))
+	copy(dst, data) // A failed reservation returns a nil destination.
+	return index, err
+}
+
+// Reserve appends an entry of length bytes and returns its index and writable storage.
+// The caller must fill the entire slice before using the queue again. The slice may
+// contain previous contents and is valid only until the next queue mutation.
+func (q *BytesQueue) Reserve(length int) (int, []byte, error) {
+	neededSize := getNeededSize(length)
+	// Queue record lengths use at most five varint bytes.
+	if length < 0 || neededSize < length || uint64(neededSize) >= 1<<(7*binary.MaxVarintLen32) {
+		return -1, nil, errInvalidSize
+	}
 
 	if !q.canInsertAfterTail(neededSize) {
 		if q.canInsertBeforeHead(neededSize) {
 			q.tail = leftMarginIndex
-		} else if q.capacity+neededSize >= q.maxCapacity && q.maxCapacity > 0 {
-			return -1, errFullQueue
+		} else if (q.maxCapacity > 0 && neededSize >= q.maxCapacity-q.capacity) || neededSize > math.MaxInt-q.capacity {
+			return -1, nil, errFullQueue
 		} else {
 			q.allocateAdditionalMemory(neededSize)
 		}
 	}
 
 	index := q.tail
-
-	q.push(data, neededSize)
-
-	return index, nil
+	return index, q.reserveBlock(neededSize), nil
 }
 
 func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
@@ -109,9 +121,14 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 	if q.capacity < minimum {
 		q.capacity += minimum
 	}
-	q.capacity = q.capacity * 2
-	if q.capacity > q.maxCapacity && q.maxCapacity > 0 {
-		q.capacity = q.maxCapacity
+	limit := q.maxCapacity
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	if q.capacity > limit/2 {
+		q.capacity = limit
+	} else {
+		q.capacity *= 2
 	}
 
 	oldArray := q.array
@@ -122,8 +139,8 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 
 		if q.tail <= q.head {
 			if q.tail != q.head {
-				// created slice is slightly larger than need but this is fine after only the needed bytes are copied
-				q.push(make([]byte, q.head-q.tail), q.head-q.tail)
+				// A zero-filled record bridges the unused gap after growth.
+				clear(q.reserveBlock(q.head - q.tail))
 			}
 
 			q.head = leftMarginIndex
@@ -138,20 +155,18 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 	}
 }
 
-func (q *BytesQueue) push(data []byte, blockSize int) {
+func (q *BytesQueue) reserveBlock(blockSize int) []byte {
 	block := q.array[q.tail : q.tail+blockSize]
-	headerSize := binary.PutUvarint(block[:min(blockSize, binary.MaxVarintLen32)], uint64(blockSize))
-	copy(block[headerSize:], data)
+	headerSize := binary.PutUvarint(block, uint64(blockSize))
 	q.tail += blockSize
 
 	if q.tail > q.head {
 		q.rightMargin = q.tail
 	}
-	if q.tail == q.head {
-		q.full = true
-	}
+	q.full = q.tail == q.head
 
 	q.count++
+	return block[headerSize:blockSize:blockSize]
 }
 
 // Pop reads the oldest entry from queue and moves head pointer to the next one
@@ -256,16 +271,15 @@ func (q *BytesQueue) canInsertAfterTail(need int) bool {
 	// to reserve extra space for a potential empty entry when realloc this queue
 	// 2. still have unused space between tail and head, then we must reserve
 	// at least headerEntrySize bytes so we can put an empty entry
-	return q.head-q.tail == need || q.head-q.tail >= need+minimumHeaderSize
+	gap := q.head - q.tail
+	return gap == need || gap-need >= minimumHeaderSize
 }
 
 // canInsertBeforeHead returns true if it's possible to insert an entry of size of need before the head of the queue
 func (q *BytesQueue) canInsertBeforeHead(need int) bool {
-	if q.full {
+	if q.full || q.tail < q.head {
 		return false
 	}
-	if q.tail >= q.head {
-		return q.head-leftMarginIndex == need || q.head-leftMarginIndex >= need+minimumHeaderSize
-	}
-	return q.head-q.tail == need || q.head-q.tail >= need+minimumHeaderSize
+	gap := q.head - leftMarginIndex
+	return gap == need || gap-need >= minimumHeaderSize
 }

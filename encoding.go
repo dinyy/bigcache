@@ -12,37 +12,30 @@ const (
 	headersSizeInBytes   = timestampSizeInBytes + hashSizeInBytes + keySizeInBytes // Number of bytes used for all headers
 )
 
-func wrapEntry(timestamp uint64, hash uint64, key string, entry []byte, buffer *[]byte) []byte {
-	keyLength := len(key)
-	blobLength := len(entry) + headersSizeInBytes + keyLength
-
-	if blobLength > len(*buffer) {
-		*buffer = make([]byte, blobLength)
-	}
-	blob := *buffer
-
+func writeEntry(blob []byte, timestamp uint64, hash uint64, key string, entry []byte) {
+	payload := blob[headersSizeInBytes:]
 	binary.LittleEndian.PutUint64(blob, timestamp)
 	binary.LittleEndian.PutUint64(blob[timestampSizeInBytes:], hash)
-	binary.LittleEndian.PutUint16(blob[timestampSizeInBytes+hashSizeInBytes:], uint16(keyLength))
-	copy(blob[headersSizeInBytes:], key)
-	copy(blob[headersSizeInBytes+keyLength:], entry)
+	binary.LittleEndian.PutUint16(blob[timestampSizeInBytes+hashSizeInBytes:], uint16(len(key)))
+	copy(payload, key)
+	copy(payload[len(key):], entry)
+}
 
-	return blob[:blobLength]
+func resizeEntryBuffer(size int, buffer *[]byte) []byte {
+	if size > len(*buffer) {
+		*buffer = make([]byte, size)
+	}
+	return (*buffer)[:size]
 }
 
 func appendToWrappedEntry(timestamp uint64, wrappedEntry []byte, entry []byte, buffer *[]byte) []byte {
-	blobLength := len(wrappedEntry) + len(entry)
-	if blobLength > len(*buffer) {
-		*buffer = make([]byte, blobLength)
-	}
-
-	blob := *buffer
+	blob := resizeEntryBuffer(len(wrappedEntry)+len(entry), buffer)
 
 	binary.LittleEndian.PutUint64(blob, timestamp)
 	copy(blob[timestampSizeInBytes:], wrappedEntry[timestampSizeInBytes:])
 	copy(blob[len(wrappedEntry):], entry)
 
-	return blob[:blobLength]
+	return blob
 }
 
 func readEntry(data []byte) []byte {

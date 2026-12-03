@@ -11,20 +11,19 @@ func TestEncodeDecode(t *testing.T) {
 	hash := uint64(42)
 	key := "key"
 	data := []byte("data")
-	buffer := make([]byte, 100)
+	wrapped := make([]byte, headersSizeInBytes+len(key)+len(data))
 
 	// when
-	wrapped := wrapEntry(now, hash, key, data, &buffer)
+	writeEntry(wrapped, now, hash, key, data)
 
 	// then
 	assertEqual(t, key, readKeyFromEntry(wrapped))
 	assertEqual(t, hash, readHashFromEntry(wrapped))
 	assertEqual(t, now, readTimestampFromEntry(wrapped))
 	assertEqual(t, data, readEntry(wrapped))
-	assertEqual(t, 100, len(buffer))
 }
 
-func TestAllocateBiggerBuffer(t *testing.T) {
+func TestAppendGrowsEntryBuffer(t *testing.T) {
 	//given
 	now := uint64(time.Now().Unix())
 	hash := uint64(42)
@@ -32,8 +31,9 @@ func TestAllocateBiggerBuffer(t *testing.T) {
 	data := []byte("2")
 	buffer := make([]byte, 1)
 
-	// when
-	wrapped := wrapEntry(now, hash, key, data, &buffer)
+	wrapped := make([]byte, headersSizeInBytes+len(key))
+	writeEntry(wrapped, now-1, hash, key, nil)
+	wrapped = appendToWrappedEntry(now, wrapped, data, &buffer)
 
 	// then
 	assertEqual(t, key, readKeyFromEntry(wrapped))

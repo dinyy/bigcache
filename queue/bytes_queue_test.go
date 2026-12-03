@@ -3,6 +3,7 @@ package queue
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path"
 	"reflect"
 	"runtime"
@@ -46,6 +47,31 @@ func TestPushAndPop(t *testing.T) {
 
 	// then
 	assertEqual(t, entry, pop(queue))
+}
+
+func TestReserve(t *testing.T) {
+	want := bytes.Repeat([]byte{'a'}, 127)
+	capacity := leftMarginIndex + getNeededSize(len(want))
+	q := NewBytesQueue(capacity, capacity, false)
+	for _, invalid := range []int{-1, math.MaxInt} {
+		if _, dst, err := q.Reserve(invalid); err != errInvalidSize || dst != nil {
+			t.Fatalf("Reserve(%d) returned %d bytes and error %v", invalid, len(dst), err)
+		}
+	}
+	index, dst, err := q.Reserve(len(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, len(want), len(dst))
+	assertEqual(t, len(want), cap(dst))
+	copy(dst, want)
+	if _, dst, err := q.Reserve(0); err != errFullQueue || dst != nil {
+		t.Fatalf("reserving in a full queue returned %d bytes and error %v", len(dst), err)
+	}
+	got, err := q.Get(index)
+	noError(t, err)
+	assertEqual(t, want, got)
+	assertEqual(t, want, pop(q))
 }
 
 func TestPushAtHeaderSizeBoundaries(t *testing.T) {

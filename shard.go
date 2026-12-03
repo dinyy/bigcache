@@ -145,49 +145,39 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 		}
 	}
 
-	if !s.cleanEnabled {
-		if oldestEntry, err := s.entries.Peek(); err == nil {
-			s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
-		}
+	err := s.addNewWithoutLock(currentTimestamp, key, hashedKey, entry)
+	if err != nil {
+		// The previous entry was invalidated and has no replacement.
+		delete(s.hashmap, hashedKey)
 	}
-
-	w := wrapEntry(currentTimestamp, hashedKey, key, entry, &s.entryBuffer)
-
-	for {
-		if index, err := s.entries.Push(w); err == nil {
-			s.hashmap[hashedKey] = uint64(index)
-			s.lock.Unlock()
-			return nil
-		}
-		if s.removeOldestEntry(NoSpace) != nil {
-			// The previous entry was invalidated and has no replacement.
-			delete(s.hashmap, hashedKey)
-			s.lock.Unlock()
-			return errors.New("entry is bigger than max shard size")
-		}
-	}
+	s.lock.Unlock()
+	return err
 }
 
-func (s *cacheShard) addNewWithoutLock(key string, hashedKey uint64, entry []byte) error {
-	currentTimestamp := uint64(s.clock.Epoch())
-
+func (s *cacheShard) addNewWithoutLock(currentTimestamp uint64, key string, hashedKey uint64, entry []byte) error {
 	if !s.cleanEnabled {
 		if oldestEntry, err := s.entries.Peek(); err == nil {
 			s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
 		}
 	}
 
-	w := wrapEntry(currentTimestamp, hashedKey, key, entry, &s.entryBuffer)
-
-	for {
-		if index, err := s.entries.Push(w); err == nil {
-			s.hashmap[hashedKey] = uint64(index)
-			return nil
-		}
+	size := headersSizeInBytes + len(key) + len(entry)
+	index, dst, err := s.entries.Reserve(size)
+	if err != nil && s.onRemove != nil {
+		// A NoSpace callback can mutate the caller's slice before the retry.
+		snapshot := resizeEntryBuffer(len(entry), &s.entryBuffer)
+		copy(snapshot, entry)
+		entry = snapshot
+	}
+	for err != nil {
 		if s.removeOldestEntry(NoSpace) != nil {
 			return errors.New("entry is bigger than max shard size")
 		}
+		index, dst, err = s.entries.Reserve(size)
 	}
+	writeEntry(dst, currentTimestamp, hashedKey, key, entry)
+	s.hashmap[hashedKey] = uint64(index)
+	return nil
 }
 
 func (s *cacheShard) setWrappedEntryWithoutLock(currentTimestamp uint64, w []byte, hashedKey uint64) error {
@@ -216,7 +206,7 @@ func (s *cacheShard) append(key string, hashedKey uint64, entry []byte) error {
 	wrappedEntry, err := s.getValidWrapEntry(key, hashedKey)
 
 	if err == ErrEntryNotFound {
-		err = s.addNewWithoutLock(key, hashedKey, entry)
+		err = s.addNewWithoutLock(uint64(s.clock.Epoch()), key, hashedKey, entry)
 		s.lock.Unlock()
 		return err
 	}
@@ -275,7 +265,9 @@ func (s *cacheShard) del(hashedKey uint64) error {
 		}
 
 		delete(s.hashmap, hashedKey)
-		s.onRemove(wrappedEntry, Deleted)
+		if s.onRemove != nil {
+			s.onRemove(wrappedEntry, Deleted)
+		}
 		if s.statsEnabled {
 			delete(s.hashmapStats, hashedKey)
 		}
@@ -355,7 +347,9 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 			return nil
 		}
 		delete(s.hashmap, hash)
-		s.onRemove(oldest, reason)
+		if s.onRemove != nil {
+			s.onRemove(oldest, reason)
+		}
 		if s.statsEnabled {
 			delete(s.hashmapStats, hash)
 		}
