@@ -78,35 +78,27 @@ func BenchmarkReadFromCacheWithInfo(b *testing.B) {
 }
 
 func BenchmarkReadHit(b *testing.B) {
-	const keyCount = 4096
-	for _, keySize := range []int{16, 64} {
-		cache, err := New(context.Background(), Config{
-			Shards:             1024,
-			LifeWindow:         time.Hour,
-			MaxEntriesInWindow: keyCount,
-			MaxEntrySize:       len(message),
-		})
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.Cleanup(func() { _ = cache.Close() })
-
-		var keys [keyCount]string
-		for i := range keys {
-			keys[i] = fmt.Sprintf("%0*x", keySize, i)
-			if err := cache.Set(keys[i], message); err != nil {
-				b.Fatal(err)
-			}
-		}
-
+	for _, tc := range []struct {
+		name                         string
+		keyCount, keySize, valueSize int
+	}{
+		{"key-16", 4096, 16, 256},
+		{"key-64", 4096, 64, 256},
+		{"value-4KiB", 256, 16, 4 << 10},
+		{"value-32KiB", 256, 16, 32 << 10},
+	} {
+		cache, keys := newReadBenchmarkCache(b, tc.keyCount, tc.keySize, tc.valueSize)
 		for _, method := range []string{"Get", "GetWithInfo"} {
-			b.Run(fmt.Sprintf("%s/key-%d", method, keySize), func(b *testing.B) {
+			b.Run(method+"/"+tc.name, func(b *testing.B) {
 				b.ReportAllocs()
 				b.RunParallel(func(pb *testing.PB) {
-					i := rand.IntN(keyCount)
+					i := rand.IntN(len(keys))
 					for pb.Next() {
 						key := keys[i]
-						i = (i + 1) % keyCount
+						i++
+						if i == len(keys) {
+							i = 0
+						}
 						var err error
 						if method == "Get" {
 							_, err = cache.Get(key)
@@ -122,6 +114,56 @@ func BenchmarkReadHit(b *testing.B) {
 			})
 		}
 	}
+}
+
+func BenchmarkIteratorScan(b *testing.B) {
+	const keyCount = 256
+	for _, valueSize := range []int{256, 4 << 10, 32 << 10} {
+		b.Run(fmt.Sprintf("%dB", valueSize), func(b *testing.B) {
+			cache, _ := newReadBenchmarkCache(b, keyCount, 16, valueSize)
+			b.ReportAllocs()
+			b.SetBytes(int64(keyCount * valueSize))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				it := cache.Iterator()
+				count := 0
+				for it.SetNext() {
+					entry, err := it.Value()
+					if err != nil || len(entry.Value()) != valueSize {
+						b.Fatalf("unexpected value length %d, error %v", len(entry.Value()), err)
+					}
+					count++
+				}
+				if count != keyCount {
+					b.Fatalf("visited %d entries, want %d", count, keyCount)
+				}
+			}
+		})
+	}
+}
+
+func newReadBenchmarkCache(b *testing.B, keyCount, keySize, valueSize int) (*BigCache, []string) {
+	b.Helper()
+	cache, err := New(context.Background(), Config{
+		Shards:             keyCount / 4,
+		LifeWindow:         time.Hour,
+		MaxEntriesInWindow: keyCount,
+		MaxEntrySize:       valueSize,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = cache.Close() })
+
+	keys := make([]string, keyCount)
+	value := blob('a', valueSize)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("%0*x", keySize, i)
+		if err := cache.Set(keys[i], value); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return cache, keys
 }
 
 func BenchmarkIterateOverCache(b *testing.B) {

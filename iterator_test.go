@@ -118,6 +118,40 @@ func TestEntriesIteratorWithConcurrentUpdate(t *testing.T) {
 	assertEqual(t, false, next)
 }
 
+func TestIteratorEntryOwnsKeyAndValue(t *testing.T) {
+	t.Parallel()
+
+	cache, err := New(context.Background(), Config{
+		Shards:       1,
+		LifeWindow:   time.Hour,
+		MaxEntrySize: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	noError(t, cache.Set("first", []byte("value")))
+
+	it := cache.Iterator()
+	if !it.SetNext() {
+		t.Fatal("expected a cache entry")
+	}
+	entry, err := it.Value()
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("unexpected iterator value %q, error %v", entry.Value(), err)
+	}
+	entry.Value()[0] = 'V'
+	cached, err := cache.Get("first")
+	noError(t, err)
+	assertEqual(t, []byte("value"), cached)
+
+	// Reuse the same queue bytes while the caller still holds the entry.
+	noError(t, cache.Reset())
+	noError(t, cache.Set("other", []byte("fresh")))
+	assertEqual(t, "first", entry.Key())
+	assertEqual(t, []byte("Value"), entry.Value())
+}
+
 func TestEntriesIteratorWithAllShardsEmpty(t *testing.T) {
 	t.Parallel()
 
