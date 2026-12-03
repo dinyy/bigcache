@@ -1350,6 +1350,56 @@ func TestCache_SetWithoutCleanWindow(t *testing.T) {
 	}
 }
 
+func TestWriteValueAcrossEvictionCallback(t *testing.T) {
+	for _, method := range []struct {
+		name  string
+		write func(*BigCache, string, []byte) error
+	}{
+		{"Set", (*BigCache).Set},
+		{"Append", (*BigCache).Append},
+	} {
+		for _, eviction := range []struct {
+			name   string
+			reason RemoveReason
+			want   string
+		}{
+			{"expired", Expired, "after!"},
+			{"no-space", NoSpace, "before"},
+		} {
+			t.Run(method.name+"/"+eviction.name, func(t *testing.T) {
+				clock := &mockedClock{}
+				input := []byte("before")
+				var reason RemoveReason
+				cache, err := newBigCache(context.Background(), Config{
+					Shards:             1,
+					LifeWindow:         time.Second,
+					MaxEntriesInWindow: 1024,
+					MaxEntrySize:       1024,
+					HardMaxCacheSize:   1,
+					OnRemoveWithReason: func(_ string, _ []byte, r RemoveReason) {
+						reason = r
+						copy(input, "after!")
+					},
+				}, clock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = cache.Close() })
+				noError(t, cache.Set("old", make([]byte, (1<<20)-32)))
+				if eviction.reason == Expired {
+					clock.set(2)
+				}
+				noError(t, method.write(cache, "new", input))
+				assertEqual(t, eviction.reason, reason)
+				clear(input)
+				got, err := cache.Get("new")
+				noError(t, err)
+				assertEqual(t, eviction.want, string(got))
+			})
+		}
+	}
+}
+
 func TestOversizedOverwriteRemovesOldIndex(t *testing.T) {
 	cache, err := New(context.Background(), Config{
 		Shards:           1,

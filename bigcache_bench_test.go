@@ -69,14 +69,16 @@ func BenchmarkUpdateExisting(b *testing.B) {
 		{"Set", 0},
 		{"SetThen7Appends", 7},
 	} {
-		for _, size := range []int{64, 4096} {
+		for _, size := range []int{64, 4096, 32 << 10} {
 			b.Run(fmt.Sprintf("%s/%dB", tc.name, size), func(b *testing.B) {
+				const entries = 4096
+				entrySize := max(4096, size)
 				cache, err := New(context.Background(), Config{
 					Shards:             16,
 					LifeWindow:         time.Hour,
-					MaxEntriesInWindow: 4096,
-					MaxEntrySize:       4096,
-					HardMaxCacheSize:   16,
+					MaxEntriesInWindow: entries,
+					MaxEntrySize:       entrySize,
+					HardMaxCacheSize:   entries * entrySize >> 20,
 				})
 				if err != nil {
 					b.Fatal(err)
@@ -108,6 +110,42 @@ func BenchmarkUpdateExisting(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func BenchmarkAppendMiss(b *testing.B) {
+	for _, size := range []int{4096, 32 << 10} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			cache, err := New(context.Background(), Config{
+				Shards:             1,
+				LifeWindow:         time.Hour,
+				MaxEntriesInWindow: 256,
+				MaxEntrySize:       4096,
+				HardMaxCacheSize:   1,
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _ = cache.Close() })
+
+			// A 1 MiB shard evicts each value before its key is reused.
+			var keys [512]string
+			for i := range keys {
+				keys[i] = fmt.Sprintf("%016x", i)
+			}
+			value := blob('v', size)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := cache.Append(keys[i%len(keys)], value); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			if misses := cache.Stats().Misses; misses != int64(b.N) {
+				b.Fatalf("got %d misses in %d appends", misses, b.N)
+			}
+		})
 	}
 }
 
