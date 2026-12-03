@@ -1123,6 +1123,11 @@ func TestHashCollision(t *testing.T) {
 
 	assertEqual(t, "Collision detected. Both %q and %q have the same hash %x", ml.lastFormat)
 	assertEqual(t, cache.Stats().Collisions, int64(1))
+
+	// Reuse the queue storage before inspecting the retained log arguments.
+	noError(t, cache.Reset())
+	noError(t, cache.Set("fill", blob('x', 256)))
+	assertEqual(t, []interface{}{"liquid", "costarring", uint64(5)}, ml.lastArgs)
 }
 
 func TestNilValueCaching(t *testing.T) {
@@ -1271,6 +1276,7 @@ func TestBigCache_GetWithInfoCollision(t *testing.T) {
 	t.Parallel()
 
 	// given
+	ml := &mockedLogger{}
 	cache, _ := New(context.Background(), Config{
 		Shards:             1,
 		LifeWindow:         5 * time.Second,
@@ -1278,6 +1284,7 @@ func TestBigCache_GetWithInfoCollision(t *testing.T) {
 		MaxEntrySize:       256,
 		Verbose:            true,
 		Hasher:             hashStub(5),
+		Logger:             ml,
 	})
 
 	//when
@@ -1298,6 +1305,9 @@ func TestBigCache_GetWithInfoCollision(t *testing.T) {
 	assertEqual(t, ErrEntryNotFound, err)
 	assertEqual(t, cache.Stats().Collisions, int64(1))
 
+	noError(t, cache.Reset())
+	noError(t, cache.Set("c", []byte("1")))
+	assertEqual(t, []interface{}{"b", "a", uint64(5)}, ml.lastArgs)
 }
 
 type mockedLogger struct {

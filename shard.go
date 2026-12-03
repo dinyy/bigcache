@@ -43,7 +43,12 @@ func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, re
 		s.lock.RUnlock()
 		return nil, resp, err
 	}
-	if entryKey := readKeyFromEntry(wrappedEntry); key != entryKey {
+	if !compareKeyFromEntry(wrappedEntry, key) {
+		var entryKey string
+		if s.isVerbose {
+			// The logger uses the stored key after the read lock is released.
+			entryKey = readKeyFromEntry(wrappedEntry)
+		}
 		s.lock.RUnlock()
 		s.collision()
 		if s.isVerbose {
@@ -71,7 +76,11 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		s.lock.RUnlock()
 		return nil, err
 	}
-	if entryKey := readKeyFromEntry(wrappedEntry); key != entryKey {
+	if !compareKeyFromEntry(wrappedEntry, key) {
+		var entryKey string
+		if s.isVerbose {
+			entryKey = readKeyFromEntry(wrappedEntry)
+		}
 		s.lock.RUnlock()
 		s.collision()
 		if s.isVerbose {
