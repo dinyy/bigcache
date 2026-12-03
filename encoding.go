@@ -47,10 +47,11 @@ func appendToWrappedEntry(timestamp uint64, wrappedEntry []byte, entry []byte, b
 
 func readEntry(data []byte) []byte {
 	length := int(binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:]))
+	value := data[headersSizeInBytes+length:]
 
-	// copy on read
-	dst := make([]byte, len(data)-(headersSizeInBytes+length))
-	copy(dst, data[headersSizeInBytes+length:])
+	// Matching len and copy sources lets Go skip zeroing the destination.
+	dst := make([]byte, len(value))
+	copy(dst, value)
 
 	return dst
 }
