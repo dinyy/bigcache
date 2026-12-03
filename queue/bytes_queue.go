@@ -23,16 +23,15 @@ var (
 // BytesQueue is a non-thread safe queue type of fifo based on bytes array.
 // For every push operation index of entry is returned. It can be used to read the entry later
 type BytesQueue struct {
-	full         bool
-	array        []byte
-	capacity     int
-	maxCapacity  int
-	head         int
-	tail         int
-	count        int
-	rightMargin  int
-	headerBuffer []byte
-	verbose      bool
+	full        bool
+	array       []byte
+	capacity    int
+	maxCapacity int
+	head        int
+	tail        int
+	count       int
+	rightMargin int
+	verbose     bool
 }
 
 type queueError struct {
@@ -63,14 +62,13 @@ func getNeededSize(length int) int {
 // When verbose flag is set then information about memory allocation are printed
 func NewBytesQueue(capacity int, maxCapacity int, verbose bool) *BytesQueue {
 	return &BytesQueue{
-		array:        make([]byte, capacity),
-		capacity:     capacity,
-		maxCapacity:  maxCapacity,
-		headerBuffer: make([]byte, binary.MaxVarintLen32),
-		tail:         leftMarginIndex,
-		head:         leftMarginIndex,
-		rightMargin:  leftMarginIndex,
-		verbose:      verbose,
+		array:       make([]byte, capacity),
+		capacity:    capacity,
+		maxCapacity: maxCapacity,
+		tail:        leftMarginIndex,
+		head:        leftMarginIndex,
+		rightMargin: leftMarginIndex,
+		verbose:     verbose,
 	}
 }
 
@@ -140,11 +138,11 @@ func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
 	}
 }
 
-func (q *BytesQueue) push(data []byte, len int) {
-	headerEntrySize := binary.PutUvarint(q.headerBuffer, uint64(len))
-	q.copy(q.headerBuffer, headerEntrySize)
-
-	q.copy(data, len-headerEntrySize)
+func (q *BytesQueue) push(data []byte, blockSize int) {
+	block := q.array[q.tail : q.tail+blockSize]
+	headerSize := binary.PutUvarint(block[:min(blockSize, binary.MaxVarintLen32)], uint64(blockSize))
+	copy(block[headerSize:], data)
+	q.tail += blockSize
 
 	if q.tail > q.head {
 		q.rightMargin = q.tail
@@ -154,10 +152,6 @@ func (q *BytesQueue) push(data []byte, len int) {
 	}
 
 	q.count++
-}
-
-func (q *BytesQueue) copy(data []byte, len int) {
-	q.tail += copy(q.array[q.tail:], data[:len])
 }
 
 // Pop reads the oldest entry from queue and moves head pointer to the next one

@@ -48,6 +48,23 @@ func TestPushAndPop(t *testing.T) {
 	assertEqual(t, entry, pop(queue))
 }
 
+func TestPushAtHeaderSizeBoundaries(t *testing.T) {
+	for _, size := range []int{0, 126, 127, 16381, 16382} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			capacity := leftMarginIndex + getNeededSize(size)
+			q := NewBytesQueue(capacity, capacity, false)
+			data := bytes.Repeat([]byte{'x'}, size)
+			if _, err := q.Push(data); err != nil {
+				t.Fatal(err)
+			}
+			got, err := q.Pop()
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("Pop returned %d bytes, want %d, error %v", len(got), size, err)
+			}
+		})
+	}
+}
+
 func TestLen(t *testing.T) {
 	t.Parallel()
 
