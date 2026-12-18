@@ -24,12 +24,13 @@ type cacheShard struct {
 	clock        clock
 	lifeWindow   uint64
 
-	// On arm64, stats and lock start 64 bytes apart so readers can update
-	// the hit counter and the RWMutex on separate cache lines.
-	stats    shardStats
+	// On arm64 the lock and counters fit in one 64-byte cache line.
+	// A reader updates both on a hit, leaving the queue's lines read-only.
+	lock  sync.RWMutex
+	stats shardStats
+
 	logger   Logger
 	onRemove onRemoveCallback
-	lock     sync.RWMutex
 
 	// A run of hits on the same key can reuse its buffered key and value.
 	lastAppendHash uint64
@@ -67,8 +68,7 @@ func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, re
 	if s.isExpired(wrappedEntry, currentTime) {
 		resp.EntryStatus = Expired
 	}
-	s.lock.RUnlock()
-	s.hit(hashedKey)
+	s.unlockAfterHit(hashedKey)
 	return entry, resp, nil
 }
 
@@ -95,8 +95,7 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		return nil, ErrEntryNotFound
 	}
 	entry := readEntry(wrappedEntry)
-	s.lock.RUnlock()
-	s.hit(hashedKey)
+	s.unlockAfterHit(hashedKey)
 
 	return entry, nil
 }
@@ -456,8 +455,11 @@ func (s *cacheShard) getKeyMetadata(key uint64) Metadata {
 	}
 }
 
-func (s *cacheShard) hit(key uint64) {
+// Count the hit while the reader still owns the lock's cache line.
+// Per-key metadata needs the write lock, so update it after releasing the read lock.
+func (s *cacheShard) unlockAfterHit(key uint64) {
 	s.stats.hits.Add(1)
+	s.lock.RUnlock()
 	if s.statsEnabled {
 		s.lock.Lock()
 		s.hashmapStats[key]++
