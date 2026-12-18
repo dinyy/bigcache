@@ -1,7 +1,7 @@
 package bigcache
 
-// With per-key stats disabled the shard map holds queue offsets directly.
-// Otherwise it holds one-based slot numbers. Zero means absent in both cases.
+// Positive map values are direct queue offsets. With per-key stats enabled,
+// the map holds negated one-based slot numbers. Zero always means absent.
 // The shard lock protects the map and slot lifetimes. Only the request count
 // changes under a read lock, using atomic operations.
 type entryStats struct {
@@ -23,8 +23,8 @@ func newEntryStats(enabled bool, capacity int) *entryStats {
 
 func (s *cacheShard) itemIndex(key uint64) int {
 	index := s.hashmap[key]
-	if s.metadata != nil && index != 0 {
-		return s.metadata.slots[index-1].index
+	if index < 0 {
+		return s.metadata.slots[-index-1].index
 	}
 	return index
 }
@@ -35,7 +35,7 @@ func (s *cacheShard) storeIndex(key uint64, index int) {
 		s.hashmap[key] = index
 		return
 	}
-	if slot := s.hashmap[key]; slot != 0 {
+	if slot := -s.hashmap[key]; slot != 0 {
 		// Overwrites and appends keep the key's request count.
 		m.slots[slot-1].index = index
 		return
@@ -48,12 +48,12 @@ func (s *cacheShard) storeIndex(key uint64, index int) {
 		m.free = m.slots[slot-1].index
 		m.slots[slot-1] = entrySlot{index: index}
 	}
-	s.hashmap[key] = slot
+	s.hashmap[key] = -slot
 }
 
 func (s *cacheShard) forget(key uint64) {
 	if m := s.metadata; m != nil {
-		if slot := s.hashmap[key]; slot != 0 {
+		if slot := -s.hashmap[key]; slot != 0 {
 			m.slots[slot-1].index = m.free
 			m.free = slot
 		}

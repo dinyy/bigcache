@@ -93,11 +93,14 @@ func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, erro
 }
 
 func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
-	itemIndex := s.itemIndex(hashedKey)
-
-	if itemIndex == 0 {
-		s.miss()
-		return nil, ErrEntryNotFound
+	// The common case (no per-key stats) goes straight to the queue.
+	itemIndex := s.hashmap[hashedKey]
+	if itemIndex <= 0 {
+		if itemIndex == 0 {
+			s.miss()
+			return nil, ErrEntryNotFound
+		}
+		itemIndex = s.metadata.slots[-itemIndex-1].index
 	}
 
 	wrappedEntry, err := s.entries.Get(itemIndex)
@@ -428,7 +431,7 @@ func (s *cacheShard) getKeyMetadataWithLock(key uint64) Metadata {
 
 func (s *cacheShard) getKeyMetadata(key uint64) Metadata {
 	if s.metadata != nil {
-		if slot := s.hashmap[key]; slot != 0 {
+		if slot := -s.hashmap[key]; slot != 0 {
 			return Metadata{RequestCount: atomic.LoadUint32(&s.metadata.slots[slot-1].requests)}
 		}
 	}
@@ -445,7 +448,7 @@ func (s *cacheShard) unlockAfterHit(key uint64) {
 func (s *cacheShard) recordHit(key uint64) {
 	s.stats.hits.Add(1)
 	if s.metadata != nil {
-		slot := s.hashmap[key]
+		slot := -s.hashmap[key]
 		atomic.AddUint32(&s.metadata.slots[slot-1].requests, 1)
 	}
 }
