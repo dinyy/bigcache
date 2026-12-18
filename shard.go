@@ -40,9 +40,6 @@ type cacheShard struct {
 }
 
 func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (entry []byte, resp Response, err error) {
-	if len(key) > maxKeyLength {
-		return nil, resp, ErrEntryNotFound
-	}
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
@@ -72,9 +69,6 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (ent
 }
 
 func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, error) {
-	if len(key) > maxKeyLength {
-		return nil, ErrEntryNotFound
-	}
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
