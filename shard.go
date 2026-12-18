@@ -3,6 +3,7 @@ package bigcache
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/allegro/bigcache/v3/queue"
 )
@@ -16,9 +17,9 @@ type Metadata struct {
 
 type cacheShard struct {
 	// Group the fields read on a hit before the two fields readers modify.
-	hashmap      map[uint64]uint64
+	hashmap      map[uint64]int
 	entries      queue.BytesQueue
-	statsEnabled bool
+	metadata     *entryStats
 	cleanEnabled bool
 	isVerbose    bool
 	clock        clock
@@ -35,8 +36,6 @@ type cacheShard struct {
 	// A run of hits on the same key can reuse its buffered key and value.
 	lastAppendHash uint64
 	appendBuffer   []byte
-
-	hashmapStats map[uint64]uint32
 }
 
 func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, dst []byte) (entry []byte, resp Response, err error) {
@@ -94,14 +93,14 @@ func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, erro
 }
 
 func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
-	itemIndex := s.hashmap[hashedKey]
+	itemIndex := s.itemIndex(hashedKey)
 
 	if itemIndex == 0 {
 		s.miss()
 		return nil, ErrEntryNotFound
 	}
 
-	wrappedEntry, err := s.entries.Get(int(itemIndex))
+	wrappedEntry, err := s.entries.Get(itemIndex)
 	if err != nil {
 		s.miss()
 		return nil, err
@@ -124,7 +123,7 @@ func (s *cacheShard) getValidWrapEntry(key string, hashedKey uint64) ([]byte, er
 
 		return nil, ErrEntryNotFound
 	}
-	s.hitWithoutLock(hashedKey)
+	s.recordHit(hashedKey)
 
 	return wrappedEntry, nil
 }
@@ -137,8 +136,8 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 
 	s.lock.Lock()
 
-	if previousIndex := s.hashmap[hashedKey]; previousIndex != 0 {
-		if previousEntry, err := s.entries.Get(int(previousIndex)); err == nil {
+	if previousIndex := s.itemIndex(hashedKey); previousIndex != 0 {
+		if previousEntry, err := s.entries.Get(previousIndex); err == nil {
 			resetHashFromEntry(previousEntry)
 		}
 	}
@@ -146,7 +145,7 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 	err := s.addNewWithoutLock(currentTimestamp, key, hashedKey, entry)
 	if err != nil {
 		// The previous entry was invalidated and has no replacement.
-		delete(s.hashmap, hashedKey)
+		s.forget(hashedKey)
 	}
 	s.lock.Unlock()
 	return err
@@ -173,7 +172,7 @@ func (s *cacheShard) addNewWithoutLock(currentTimestamp uint64, key string, hash
 		index, dst, err = s.entries.Reserve(size)
 	}
 	writeEntry(dst, currentTimestamp, hashedKey, key, entry)
-	s.hashmap[hashedKey] = uint64(index)
+	s.storeIndex(hashedKey, index)
 	return nil
 }
 
@@ -213,17 +212,14 @@ func (s *cacheShard) appendToEntryWithoutLock(currentTimestamp, hashedKey uint64
 		if index, dst, err := s.entries.ReserveWithPrefix(size, prefix); err == nil {
 			writeTimestampAndHash(dst, currentTimestamp, hashedKey)
 			copy(dst[len(prefix):], suffix)
-			s.hashmap[hashedKey] = uint64(index)
+			s.storeIndex(hashedKey, index)
 			s.lastAppendHash = hashedKey
 			return nil
 		}
 		if s.removeOldestEntry(NoSpace) != nil {
 			s.lastAppendHash = 0
 			s.appendBuffer = nil
-			delete(s.hashmap, hashedKey)
-			if s.statsEnabled {
-				delete(s.hashmapStats, hashedKey)
-			}
+			s.forget(hashedKey)
 			return errors.New("entry is bigger than max shard size")
 		}
 	}
@@ -256,7 +252,7 @@ func (s *cacheShard) del(hashedKey uint64) error {
 	// Optimistic pre-check using only readlock
 	s.lock.RLock()
 	{
-		itemIndex := s.hashmap[hashedKey]
+		itemIndex := s.itemIndex(hashedKey)
 
 		if itemIndex == 0 {
 			s.lock.RUnlock()
@@ -264,7 +260,7 @@ func (s *cacheShard) del(hashedKey uint64) error {
 			return ErrEntryNotFound
 		}
 
-		if err := s.entries.CheckGet(int(itemIndex)); err != nil {
+		if err := s.entries.CheckGet(itemIndex); err != nil {
 			s.lock.RUnlock()
 			s.delmiss()
 			return err
@@ -276,7 +272,7 @@ func (s *cacheShard) del(hashedKey uint64) error {
 	{
 		// After obtaining the writelock, we need to read the same again,
 		// since the data delivered earlier may be stale now
-		itemIndex := s.hashmap[hashedKey]
+		itemIndex := s.itemIndex(hashedKey)
 
 		if itemIndex == 0 {
 			s.lock.Unlock()
@@ -284,20 +280,17 @@ func (s *cacheShard) del(hashedKey uint64) error {
 			return ErrEntryNotFound
 		}
 
-		wrappedEntry, err := s.entries.Get(int(itemIndex))
+		wrappedEntry, err := s.entries.Get(itemIndex)
 		if err != nil {
 			s.lock.Unlock()
 			s.delmiss()
 			return err
 		}
 
-		delete(s.hashmap, hashedKey)
 		if s.onRemove != nil {
 			s.onRemove(wrappedEntry, Deleted)
 		}
-		if s.statsEnabled {
-			delete(s.hashmapStats, hashedKey)
-		}
+		s.forget(hashedKey)
 		resetHashFromEntry(wrappedEntry)
 	}
 	s.lock.Unlock()
@@ -373,13 +366,10 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 			// entry has been explicitly deleted with resetHashFromEntry, ignore
 			return nil
 		}
-		delete(s.hashmap, hash)
 		if s.onRemove != nil {
 			s.onRemove(oldest, reason)
 		}
-		if s.statsEnabled {
-			delete(s.hashmapStats, hash)
-		}
+		s.forget(hash)
 		return nil
 	}
 	return err
@@ -387,13 +377,9 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 
 func (s *cacheShard) reset(config Config) {
 	mapSize := config.initialMapSize()
-	var hashmapStatsCapacity int
-	if config.StatsEnabled {
-		hashmapStatsCapacity = mapSize
-	}
 	s.lock.Lock()
-	s.hashmap = make(map[uint64]uint64, mapSize)
-	s.hashmapStats = make(map[uint64]uint32, hashmapStatsCapacity)
+	s.hashmap = make(map[uint64]int, mapSize)
+	s.metadata = newEntryStats(config.StatsEnabled, mapSize)
 	s.appendBuffer = nil
 	s.lastAppendHash = 0
 	s.entries.Reset()
@@ -435,35 +421,32 @@ func (s *cacheShard) getStats() Stats {
 
 func (s *cacheShard) getKeyMetadataWithLock(key uint64) Metadata {
 	s.lock.RLock()
-	c := s.hashmapStats[key]
+	metadata := s.getKeyMetadata(key)
 	s.lock.RUnlock()
-	return Metadata{
-		RequestCount: c,
-	}
+	return metadata
 }
 
 func (s *cacheShard) getKeyMetadata(key uint64) Metadata {
-	return Metadata{
-		RequestCount: s.hashmapStats[key],
+	if s.metadata != nil {
+		if slot := s.hashmap[key]; slot != 0 {
+			return Metadata{RequestCount: atomic.LoadUint32(&s.metadata.slots[slot-1].requests)}
+		}
 	}
+	return Metadata{}
 }
 
-// Count the hit while the reader still owns the lock's cache line.
-// Per-key metadata needs the write lock, so update it after releasing the read lock.
 func (s *cacheShard) unlockAfterHit(key uint64) {
-	s.stats.hits.Add(1)
+	s.recordHit(key)
 	s.lock.RUnlock()
-	if s.statsEnabled {
-		s.lock.Lock()
-		s.hashmapStats[key]++
-		s.lock.Unlock()
-	}
 }
 
-func (s *cacheShard) hitWithoutLock(key uint64) {
+// A successful lookup holds at least the read lock until the hit is counted.
+// This keeps the slot live across the increment, even during Delete or Reset.
+func (s *cacheShard) recordHit(key uint64) {
 	s.stats.hits.Add(1)
-	if s.statsEnabled {
-		s.hashmapStats[key]++
+	if s.metadata != nil {
+		slot := s.hashmap[key]
+		atomic.AddUint32(&s.metadata.slots[slot-1].requests, 1)
 	}
 }
 
@@ -490,21 +473,16 @@ func initNewShard(config Config, callback onRemoveCallback, clock clock) *cacheS
 		bytesQueueInitialCapacity = maximumShardSizeInBytes
 	}
 	mapSize := config.initialMapSize()
-	var hashmapStatsCapacity int
-	if config.StatsEnabled {
-		hashmapStatsCapacity = mapSize
-	}
 	return &cacheShard{
-		hashmap:      make(map[uint64]uint64, mapSize),
-		hashmapStats: make(map[uint64]uint32, hashmapStatsCapacity),
-		entries:      *queue.NewBytesQueue(bytesQueueInitialCapacity, maximumShardSizeInBytes, config.Verbose),
-		onRemove:     callback,
+		hashmap:  make(map[uint64]int, mapSize),
+		metadata: newEntryStats(config.StatsEnabled, mapSize),
+		entries:  *queue.NewBytesQueue(bytesQueueInitialCapacity, maximumShardSizeInBytes, config.Verbose),
+		onRemove: callback,
 
 		isVerbose:    config.Verbose,
 		logger:       newLogger(config.Logger),
 		clock:        clock,
 		lifeWindow:   uint64(config.LifeWindow.Seconds()),
-		statsEnabled: config.StatsEnabled,
 		cleanEnabled: config.CleanWindow > 0,
 	}
 }

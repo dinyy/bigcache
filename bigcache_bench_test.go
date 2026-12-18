@@ -351,11 +351,19 @@ func benchmarkGetInto(b *testing.B, withInfo bool) {
 
 // Vary the number of keys per shard without changing lock granularity.
 func BenchmarkReadRandom(b *testing.B) {
+	benchmarkReadRandom(b, false)
+}
+
+func BenchmarkReadRandomWithStats(b *testing.B) {
+	benchmarkReadRandom(b, true)
+}
+
+func benchmarkReadRandom(b *testing.B, statsEnabled bool) {
 	const shards = 1024
 	for _, perShard := range []int{4, 64} {
 		for _, method := range []string{"Get", "GetWithInfo"} {
 			b.Run(fmt.Sprintf("%s/%d-per-shard", method, perShard), func(b *testing.B) {
-				cache, keys := newReadBenchmarkCache(b, shards, shards*perShard, 16, 256)
+				cache, keys := newReadBenchmarkCacheWithStats(b, shards, shards*perShard, 16, 256, statsEnabled)
 				b.ReportAllocs()
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
@@ -426,7 +434,13 @@ func BenchmarkIteratorScan(b *testing.B) {
 
 func newReadBenchmarkCache(b *testing.B, shards, keyCount, keySize, valueSize int) (*BigCache, []string) {
 	b.Helper()
+	return newReadBenchmarkCacheWithStats(b, shards, keyCount, keySize, valueSize, false)
+}
+
+func newReadBenchmarkCacheWithStats(b *testing.B, shards, keyCount, keySize, valueSize int, statsEnabled bool) (*BigCache, []string) {
+	b.Helper()
 	cache, err := New(context.Background(), Config{
+		StatsEnabled:       statsEnabled,
 		Shards:             shards,
 		LifeWindow:         time.Hour,
 		MaxEntriesInWindow: keyCount,
