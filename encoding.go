@@ -27,6 +27,11 @@ func writeTimestampAndHash(blob []byte, timestamp, hash uint64) {
 
 func readEntry(data []byte) []byte {
 	length := int(binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:]))
+	return readEntryWithKeyLength(data, length)
+}
+
+// readEntryWithKeyLength can use the lookup key length once the stored key matches.
+func readEntryWithKeyLength(data []byte, length int) []byte {
 	value := data[headersSizeInBytes+length:]
 
 	// Matching len and copy sources lets Go skip zeroing the destination.

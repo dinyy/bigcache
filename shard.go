@@ -46,20 +46,11 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (ent
 		return nil, resp, err
 	}
 	if !compareKeyFromEntry(wrappedEntry, key) {
-		var entryKey string
-		if s.isVerbose {
-			// The logger uses the stored key after the read lock is released.
-			entryKey = readKeyFromEntry(wrappedEntry)
-		}
-		s.lock.RUnlock()
-		s.collision()
-		if s.isVerbose {
-			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, entryKey, hashedKey)
-		}
+		s.unlockAfterCollision(wrappedEntry, key, hashedKey)
 		return nil, resp, ErrEntryNotFound
 	}
 
-	entry = readEntry(wrappedEntry)
+	entry = readEntryWithKeyLength(wrappedEntry, len(key))
 	if s.isExpired(wrappedEntry, currentTime) {
 		resp.EntryStatus = Expired
 	}
@@ -75,21 +66,26 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		return nil, err
 	}
 	if !compareKeyFromEntry(wrappedEntry, key) {
-		var entryKey string
-		if s.isVerbose {
-			entryKey = readKeyFromEntry(wrappedEntry)
-		}
-		s.lock.RUnlock()
-		s.collision()
-		if s.isVerbose {
-			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, entryKey, hashedKey)
-		}
+		s.unlockAfterCollision(wrappedEntry, key, hashedKey)
 		return nil, ErrEntryNotFound
 	}
-	entry := readEntry(wrappedEntry)
+	entry := readEntryWithKeyLength(wrappedEntry, len(key))
 	s.unlockAfterHit(hashedKey)
 
 	return entry, nil
+}
+
+// unlockAfterCollision copies the stored key before the queue can change.
+func (s *cacheShard) unlockAfterCollision(wrappedEntry []byte, key string, hashedKey uint64) {
+	var entryKey string
+	if s.isVerbose {
+		entryKey = readKeyFromEntry(wrappedEntry)
+	}
+	s.lock.RUnlock()
+	s.collision()
+	if s.isVerbose {
+		s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, entryKey, hashedKey)
+	}
 }
 
 func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
