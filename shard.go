@@ -39,11 +39,10 @@ type cacheShard struct {
 	hashmapStats map[uint64]uint32
 }
 
-func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, resp Response, err error) {
+func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (entry []byte, resp Response, err error) {
 	if len(key) > maxKeyLength {
 		return nil, resp, ErrEntryNotFound
 	}
-	currentTime := uint64(s.clock.Epoch())
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {

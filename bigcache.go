@@ -156,7 +156,7 @@ func (c *BigCache) GetWithInfo(key string) ([]byte, Response, error) {
 	}
 	hashedKey := c.hash.Sum64(key)
 	shard := c.getShard(hashedKey)
-	return shard.getWithInfo(key, hashedKey)
+	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()))
 }
 
 // Set saves entry under the key
