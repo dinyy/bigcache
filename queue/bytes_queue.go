@@ -25,14 +25,15 @@ var (
 // BytesQueue is a non-thread safe queue type of fifo based on bytes array.
 // For every push operation index of entry is returned. It can be used to read the entry later
 type BytesQueue struct {
-	full        bool
+	// Get reads the count and the backing slice on every lookup.
+	count       int
 	array       []byte
 	capacity    int
 	maxCapacity int
 	head        int
 	tail        int
-	count       int
 	rightMargin int
+	full        bool
 	verbose     bool
 }
 
