@@ -243,7 +243,7 @@ func BenchmarkReadHit(b *testing.B) {
 		{"value-4KiB", 256, 16, 4 << 10},
 		{"value-32KiB", 256, 16, 32 << 10},
 	} {
-		cache, keys := newReadBenchmarkCache(b, tc.keyCount, tc.keySize, tc.valueSize)
+		cache, keys := newReadBenchmarkCache(b, tc.keyCount/4, tc.keyCount, tc.keySize, tc.valueSize)
 		for _, method := range []string{"Get", "GetWithInfo"} {
 			b.Run(method+"/"+tc.name, func(b *testing.B) {
 				b.ReportAllocs()
@@ -272,9 +272,38 @@ func BenchmarkReadHit(b *testing.B) {
 	}
 }
 
+// Vary the number of keys per shard without changing lock granularity.
+func BenchmarkReadRandom(b *testing.B) {
+	const shards = 1024
+	for _, perShard := range []int{4, 64} {
+		for _, method := range []string{"Get", "GetWithInfo"} {
+			b.Run(fmt.Sprintf("%s/%d-per-shard", method, perShard), func(b *testing.B) {
+				cache, keys := newReadBenchmarkCache(b, shards, shards*perShard, 16, 256)
+				b.ReportAllocs()
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					for pb.Next() {
+						key := keys[rand.IntN(len(keys))]
+						var err error
+						if method == "Get" {
+							_, err = cache.Get(key)
+						} else {
+							_, _, err = cache.GetWithInfo(key)
+						}
+						if err != nil {
+							b.Error(err)
+							return
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 // Keep the cache populated while varying how often readers contend for a shard.
 func BenchmarkReadHotSet(b *testing.B) {
-	cache, keys := newReadBenchmarkCache(b, 4096, 16, 64)
+	cache, keys := newReadBenchmarkCache(b, 1024, 4096, 16, 64)
 	for _, count := range []int{1, 8, len(keys)} {
 		b.Run(fmt.Sprintf("%d-keys", count), func(b *testing.B) {
 			b.ReportAllocs()
@@ -296,7 +325,7 @@ func BenchmarkIteratorScan(b *testing.B) {
 	const keyCount = 256
 	for _, valueSize := range []int{256, 4 << 10, 32 << 10} {
 		b.Run(fmt.Sprintf("%dB", valueSize), func(b *testing.B) {
-			cache, _ := newReadBenchmarkCache(b, keyCount, 16, valueSize)
+			cache, _ := newReadBenchmarkCache(b, keyCount/4, keyCount, 16, valueSize)
 			b.ReportAllocs()
 			b.SetBytes(int64(keyCount * valueSize))
 			b.ResetTimer()
@@ -318,10 +347,10 @@ func BenchmarkIteratorScan(b *testing.B) {
 	}
 }
 
-func newReadBenchmarkCache(b *testing.B, keyCount, keySize, valueSize int) (*BigCache, []string) {
+func newReadBenchmarkCache(b *testing.B, shards, keyCount, keySize, valueSize int) (*BigCache, []string) {
 	b.Helper()
 	cache, err := New(context.Background(), Config{
-		Shards:             keyCount / 4,
+		Shards:             shards,
 		LifeWindow:         time.Hour,
 		MaxEntriesInWindow: keyCount,
 		MaxEntrySize:       valueSize,

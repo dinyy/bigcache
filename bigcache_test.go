@@ -674,6 +674,47 @@ func TestCacheEntryStats(t *testing.T) {
 	assertEqual(t, uint32(10), keyMetadata.RequestCount)
 }
 
+func TestReadHitsAfterShardGrowthAndReset(t *testing.T) {
+	clock := &mockedClock{}
+	cache, err := newBigCache(context.Background(), Config{
+		Shards:             1,
+		LifeWindow:         time.Second,
+		MaxEntriesInWindow: 2,
+		MaxEntrySize:       64,
+		StatsEnabled:       true,
+	}, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+
+	const count = 32
+	for round := 0; round < 2; round++ {
+		if round > 0 {
+			noError(t, cache.Reset())
+			noError(t, cache.ResetStats())
+		}
+		for i := 0; i < count; i++ {
+			noError(t, cache.Set(fmt.Sprint(i), []byte{byte(i)}))
+		}
+		clock.set(int64(round + 1))
+		for i := 0; i < count; i++ {
+			key := fmt.Sprint(i)
+			value, err := cache.Get(key)
+			if err != nil || len(value) != 1 || value[0] != byte(i) {
+				t.Fatalf("Get(%q) = %v, %v", key, value, err)
+			}
+			value[0]++
+			again, resp, err := cache.GetWithInfo(key)
+			noError(t, err)
+			assertEqual(t, []byte{byte(i)}, again)
+			assertEqual(t, Expired, resp.EntryStatus)
+			assertEqual(t, uint32(2), cache.KeyMetadata(key).RequestCount)
+		}
+		assertEqual(t, Stats{Hits: 2 * count}, cache.Stats())
+	}
+}
+
 func TestCacheRestStats(t *testing.T) {
 	t.Parallel()
 
