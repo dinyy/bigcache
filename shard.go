@@ -15,24 +15,27 @@ type Metadata struct {
 }
 
 type cacheShard struct {
-	hashmap  map[uint64]uint64
-	entries  queue.BytesQueue
-	lock     sync.RWMutex
+	// Group the fields read on a hit before the two fields readers modify.
+	hashmap      map[uint64]uint64
+	entries      queue.BytesQueue
+	statsEnabled bool
+	cleanEnabled bool
+	isVerbose    bool
+	clock        clock
+	lifeWindow   uint64
+
+	// On arm64, stats and lock start 64 bytes apart so readers can update
+	// the hit counter and the RWMutex on separate cache lines.
+	stats    shardStats
+	logger   Logger
 	onRemove onRemoveCallback
+	lock     sync.RWMutex
 
 	// A run of hits on the same key can reuse its buffered key and value.
 	lastAppendHash uint64
 	appendBuffer   []byte
 
-	isVerbose    bool
-	statsEnabled bool
-	logger       Logger
-	clock        clock
-	lifeWindow   uint64
-
 	hashmapStats map[uint64]uint32
-	stats        shardStats
-	cleanEnabled bool
 }
 
 func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, resp Response, err error) {
