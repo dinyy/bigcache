@@ -30,6 +30,31 @@ func BenchmarkQueuePushPop(b *testing.B) {
 	}
 }
 
+func BenchmarkQueueGet(b *testing.B) {
+	for _, size := range []int{64, 256, 4096, 32768} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			var indexes [256]int
+			q := NewBytesQueue(leftMarginIndex+len(indexes)*getNeededSize(size), 0, false)
+			data := make([]byte, size)
+			for i := range indexes {
+				index, err := q.Push(data)
+				if err != nil {
+					b.Fatal(err)
+				}
+				indexes[i] = index
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got, err := q.Get(indexes[i%len(indexes)])
+				if err != nil || len(got) != size {
+					b.Fatalf("Get returned %d bytes, want %d, error %v", len(got), size, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPushAndPop(t *testing.T) {
 	t.Parallel()
 
@@ -129,7 +154,7 @@ func TestReservedHeaderSizeMatchesEncoding(t *testing.T) {
 }
 
 func TestPushAtHeaderSizeBoundaries(t *testing.T) {
-	for _, size := range []int{0, 126, 127, 16381, 16382} {
+	for _, size := range []int{0, 1, 126, 127, 16381, 16382, 2097149} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			capacity := leftMarginIndex + getNeededSize(size)
 			q := NewBytesQueue(capacity, capacity, false)
@@ -142,6 +167,21 @@ func TestPushAtHeaderSizeBoundaries(t *testing.T) {
 				t.Fatalf("Pop returned %d bytes, want %d, error %v", len(got), size, err)
 			}
 		})
+	}
+}
+
+func TestPeekInvalidBlockSize(t *testing.T) {
+	for _, record := range [][]byte{
+		{0, 0, 0}, {0x81, 0, 0}, {0x82, 0x80, 0}, // smaller than the header
+		{4, 0, 0}, {0x80, 1, 0}, {0x80, 0x80, 1}, // larger than the buffer
+		{0x80}, {0x80, 0x80}, {0x80, 0x80, 0x80}, // truncated headers
+	} {
+		q := NewBytesQueue(leftMarginIndex+len(record), 0, false)
+		copy(q.array[leftMarginIndex:], record)
+		q.count = 1
+		if data, size, err := q.peek(leftMarginIndex); err != errIndexOutOfBounds || data != nil || size != 0 {
+			t.Errorf("peek(%x) = %x, %d, %v", record, data, size, err)
+		}
 	}
 }
 

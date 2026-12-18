@@ -272,6 +272,26 @@ func BenchmarkReadHit(b *testing.B) {
 	}
 }
 
+// Keep the cache populated while varying how often readers contend for a shard.
+func BenchmarkReadHotSet(b *testing.B) {
+	cache, keys := newReadBenchmarkCache(b, 4096, 16, 64)
+	for _, count := range []int{1, 8, len(keys)} {
+		b.Run(fmt.Sprintf("%d-keys", count), func(b *testing.B) {
+			b.ReportAllocs()
+			b.RunParallel(func(pb *testing.PB) {
+				i := rand.IntN(count)
+				for pb.Next() {
+					if _, err := cache.Get(keys[i]); err != nil {
+						b.Error(err)
+						return
+					}
+					i = (i + 1) & (count - 1)
+				}
+			})
+		})
+	}
+}
+
 func BenchmarkIteratorScan(b *testing.B) {
 	const keyCount = 256
 	for _, valueSize := range []int{256, 4 << 10, 32 << 10} {
