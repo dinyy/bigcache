@@ -394,12 +394,13 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 }
 
 func (s *cacheShard) reset(config Config) {
+	mapSize := config.initialMapSize()
 	var hashmapStatsCapacity int
 	if config.StatsEnabled {
-		hashmapStatsCapacity = config.initialShardSize()
+		hashmapStatsCapacity = mapSize
 	}
 	s.lock.Lock()
-	s.hashmap = make(map[uint64]uint64, config.initialShardSize())
+	s.hashmap = make(map[uint64]uint64, mapSize)
 	s.hashmapStats = make(map[uint64]uint32, hashmapStatsCapacity)
 	s.appendBuffer = nil
 	s.lastAppendHash = 0
@@ -493,12 +494,13 @@ func initNewShard(config Config, callback onRemoveCallback, clock clock) *cacheS
 	if maximumShardSizeInBytes > 0 && bytesQueueInitialCapacity > maximumShardSizeInBytes {
 		bytesQueueInitialCapacity = maximumShardSizeInBytes
 	}
+	mapSize := config.initialMapSize()
 	var hashmapStatsCapacity int
 	if config.StatsEnabled {
-		hashmapStatsCapacity = config.initialShardSize()
+		hashmapStatsCapacity = mapSize
 	}
 	return &cacheShard{
-		hashmap:      make(map[uint64]uint64, config.initialShardSize()),
+		hashmap:      make(map[uint64]uint64, mapSize),
 		hashmapStats: make(map[uint64]uint32, hashmapStatsCapacity),
 		entries:      *queue.NewBytesQueue(bytesQueueInitialCapacity, maximumShardSizeInBytes, config.Verbose),
 		onRemove:     callback,

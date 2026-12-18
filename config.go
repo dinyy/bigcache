@@ -69,9 +69,14 @@ func DefaultConfig(eviction time.Duration) Config {
 	}
 }
 
-// initialShardSize computes initial shard size
+// The queue needs a minimum capacity. The maps can start small and grow
+// without reserving that minimum for every shard.
 func (c Config) initialShardSize() int {
-	return max(c.MaxEntriesInWindow/c.Shards, minimumEntriesInShard)
+	return max(c.initialMapSize(), minimumEntriesInShard)
+}
+
+func (c Config) initialMapSize() int {
+	return c.MaxEntriesInWindow / c.Shards
 }
 
 // maximumShardSizeInBytes computes maximum shard size in bytes
