@@ -17,11 +17,13 @@ type Metadata struct {
 
 type cacheShard struct {
 	// Group the fields read on a hit before the two fields readers modify.
+	primary      *[primarySize]primaryEntry
 	hashmap      map[uint64]int
 	entries      queue.BytesQueue
 	metadata     *entryStats
 	cleanEnabled bool
 	isVerbose    bool
+	primaryCount uint16
 	clock        clock
 	lifeWindow   uint64
 
@@ -90,7 +92,7 @@ func (s *cacheShard) unlockAfterCollision(wrappedEntry []byte, key string, hashe
 
 func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
 	// The common case (no per-key stats) goes straight to the queue.
-	itemIndex := s.hashmap[hashedKey]
+	itemIndex := s.lookupIndex(hashedKey)
 	if itemIndex <= 0 {
 		if itemIndex == 0 {
 			s.miss()
@@ -346,7 +348,15 @@ func (s *cacheShard) getEntryInfo(hashedKey uint64) EntryInfo {
 
 func (s *cacheShard) copyHashedKeys() (keys []uint64, next int) {
 	s.lock.RLock()
-	keys = make([]uint64, len(s.hashmap))
+	keys = make([]uint64, len(s.hashmap)+int(s.primaryCount))
+	if s.primaryCount != 0 {
+		for i := range s.primary {
+			if slot := &s.primary[i]; slot.index > 0 {
+				keys[next] = slot.hash
+				next++
+			}
+		}
+	}
 
 	for key := range s.hashmap {
 		keys[next] = key
@@ -376,11 +386,18 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 
 func (s *cacheShard) reset(config Config) {
 	mapSize := config.initialMapSize()
+	if s.primary != nil {
+		mapSize -= primarySize
+	}
 	s.lock.Lock()
 	s.hashmap = make(map[uint64]int, mapSize)
 	s.metadata = newEntryStats(config.StatsEnabled, mapSize)
 	s.appendBuffer = nil
 	s.lastAppendHash = 0
+	if s.primary != nil {
+		clear(s.primary[:])
+	}
+	s.primaryCount = 0
 	s.entries.Reset()
 	s.lock.Unlock()
 }
@@ -395,7 +412,7 @@ func (s *cacheShard) resetStats() {
 
 func (s *cacheShard) len() int {
 	s.lock.RLock()
-	res := len(s.hashmap)
+	res := len(s.hashmap) + int(s.primaryCount)
 	s.lock.RUnlock()
 	return res
 }
@@ -472,7 +489,13 @@ func initNewShard(config Config, callback onRemoveCallback, clock clock) *cacheS
 		bytesQueueInitialCapacity = maximumShardSizeInBytes
 	}
 	mapSize := config.initialMapSize()
+	var primary *[primarySize]primaryEntry
+	if !config.StatsEnabled && mapSize >= primarySize {
+		primary = new([primarySize]primaryEntry)
+		mapSize -= primarySize
+	}
 	return &cacheShard{
+		primary:  primary,
 		hashmap:  make(map[uint64]int, mapSize),
 		metadata: newEntryStats(config.StatsEnabled, mapSize),
 		entries:  *queue.NewBytesQueue(bytesQueueInitialCapacity, maximumShardSizeInBytes, config.Verbose),
