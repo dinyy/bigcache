@@ -159,10 +159,15 @@ func TestPushAtHeaderSizeBoundaries(t *testing.T) {
 			capacity := leftMarginIndex + getNeededSize(size)
 			q := NewBytesQueue(capacity, capacity, false)
 			data := bytes.Repeat([]byte{'x'}, size)
-			if _, err := q.Push(data); err != nil {
+			index, err := q.Push(data)
+			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := q.Pop()
+			got, err := q.Get(index)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("Get returned %d bytes, want %d, error %v", len(got), size, err)
+			}
+			got, err = q.Pop()
 			if err != nil || !bytes.Equal(got, data) {
 				t.Fatalf("Pop returned %d bytes, want %d, error %v", len(got), size, err)
 			}

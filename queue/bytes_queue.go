@@ -265,14 +265,16 @@ func (q *BytesQueue) peek(index int) ([]byte, int, error) {
 		return nil, 0, err
 	}
 
-	// One bounds check covers the common one-, two- and three-byte headers.
-	// Use Uvarint for larger records and short tails at the end of the ring.
+	// Load the first byte before slicing so arm64 can use index directly
+	// without waiting for the slice base address.
+	first := q.array[index]
 	src := q.array[index:]
+	// One bounds check covers the first three bytes of the header.
 	if len(src) >= 3 {
-		if src[0] < 0x80 {
-			return readBlock(src, uint64(src[0]), 1)
+		if first < 0x80 {
+			return readBlock(src, uint64(first), 1)
 		}
-		size := uint64(src[0] & 0x7f)
+		size := uint64(first & 0x7f)
 		if src[1] < 0x80 {
 			return readBlock(src, size|uint64(src[1])<<7, 2)
 		}

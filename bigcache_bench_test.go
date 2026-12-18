@@ -274,19 +274,23 @@ func BenchmarkReadHit(b *testing.B) {
 
 // Vary the number of keys per shard without changing lock granularity.
 func BenchmarkReadRandom(b *testing.B) {
-	benchmarkReadRandom(b, false)
+	benchmarkReadRandom(b, false, 256)
+}
+
+func BenchmarkReadRandom64(b *testing.B) {
+	benchmarkReadRandom(b, false, 64)
 }
 
 func BenchmarkReadRandomWithStats(b *testing.B) {
-	benchmarkReadRandom(b, true)
+	benchmarkReadRandom(b, true, 256)
 }
 
-func benchmarkReadRandom(b *testing.B, statsEnabled bool) {
+func benchmarkReadRandom(b *testing.B, statsEnabled bool, valueSize int) {
 	const shards = 1024
 	for _, perShard := range []int{4, 64} {
 		for _, method := range []string{"Get", "GetWithInfo"} {
 			b.Run(fmt.Sprintf("%s/%d-per-shard", method, perShard), func(b *testing.B) {
-				cache, keys := newReadBenchmarkCacheWithStats(b, shards, shards*perShard, 16, 256, statsEnabled)
+				cache, keys := newReadBenchmarkCacheWithStats(b, shards, shards*perShard, 16, valueSize, statsEnabled)
 				b.ReportAllocs()
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
