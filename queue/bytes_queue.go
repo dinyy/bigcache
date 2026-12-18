@@ -257,22 +257,37 @@ func (q *BytesQueue) peekCheckErr(index int) error {
 	return nil
 }
 
-// peek returns the data from index and the number of bytes to encode the length of the data in uvarint format
+// peek returns the entry and its total size, including the varint header.
 func (q *BytesQueue) peek(index int) ([]byte, int, error) {
 	err := q.peekCheckErr(index)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	blockSize, n := binary.Uvarint(q.array[index:])
-	if n <= 0 {
-		return nil, 0, errIndexOutOfBounds
+	// One bounds check covers the common one-, two- and three-byte headers.
+	// Use Uvarint for larger records and short tails at the end of the ring.
+	src := q.array[index:]
+	if len(src) >= 3 {
+		if src[0] < 0x80 {
+			return readBlock(src, uint64(src[0]), 1)
+		}
+		size := uint64(src[0] & 0x7f)
+		if src[1] < 0x80 {
+			return readBlock(src, size|uint64(src[1])<<7, 2)
+		}
+		if src[2] < 0x80 {
+			return readBlock(src, size|uint64(src[1]&0x7f)<<7|uint64(src[2])<<14, 3)
+		}
 	}
+	blockSize, n := binary.Uvarint(src)
+	return readBlock(src, blockSize, n)
+}
 
-	if blockSize < uint64(n) || blockSize > uint64(len(q.array)-index) {
+func readBlock(src []byte, blockSize uint64, n int) ([]byte, int, error) {
+	if n <= 0 || blockSize < uint64(n) || blockSize > uint64(len(src)) {
 		return nil, 0, errIndexOutOfBounds
 	}
-	return q.array[index+n : index+int(blockSize)], int(blockSize), nil
+	return src[n:int(blockSize)], int(blockSize), nil
 }
 
 // canInsertAfterTail returns true if it's possible to insert an entry of size of need after the tail of the queue
