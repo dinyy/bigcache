@@ -38,7 +38,7 @@ type cacheShard struct {
 	appendBuffer   []byte
 }
 
-func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, dst []byte) (entry []byte, resp Response, err error) {
+func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (entry []byte, resp Response, err error) {
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
@@ -59,7 +59,7 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, dst 
 		return nil, resp, ErrEntryNotFound
 	}
 
-	entry = readEntryInto(wrappedEntry, dst)
+	entry = readEntry(wrappedEntry)
 	if s.isExpired(wrappedEntry, currentTime) {
 		resp.EntryStatus = Expired
 	}
@@ -67,7 +67,7 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, dst 
 	return entry, resp, nil
 }
 
-func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, error) {
+func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
@@ -86,7 +86,7 @@ func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, erro
 		}
 		return nil, ErrEntryNotFound
 	}
-	entry := readEntryInto(wrappedEntry, dst)
+	entry := readEntry(wrappedEntry)
 	s.unlockAfterHit(hashedKey)
 
 	return entry, nil

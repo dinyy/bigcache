@@ -25,7 +25,7 @@ type BigCache struct {
 	closeOnce  sync.Once
 }
 
-// Response contains entry metadata returned by GetWithInfo and GetWithInfoInto.
+// Response will contain metadata about the entry for which GetWithInfo(key) was called
 type Response struct {
 	EntryStatus RemoveReason
 }
@@ -139,48 +139,24 @@ func (c *BigCache) Close() error {
 // It returns an ErrEntryNotFound when
 // no entry exists for the given key.
 func (c *BigCache) Get(key string) ([]byte, error) {
-	return c.GetInto(key, nil)
-}
-
-// GetInto copies the value for key into dst, starting at index zero.
-// It ignores len(dst) and reuses the backing array if cap(dst) is sufficient.
-// If dst is nil or too small, GetInto returns a new slice.
-//
-// The caller owns the returned bytes. Reusing the buffer overwrites previous
-// results, so concurrent readers should use separate buffers.
-// On error, GetInto returns nil and leaves dst unchanged. A missing key
-// returns ErrEntryNotFound, as with Get.
-func (c *BigCache) GetInto(key string, dst []byte) ([]byte, error) {
 	if len(key) > maxKeyLength {
 		return nil, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
 	shard := c.getShard(hashedKey)
-	return shard.get(key, hashedKey, dst)
+	return shard.get(key, hashedKey)
 }
 
 // GetWithInfo reads entry for the key with Response info.
 // It returns an ErrEntryNotFound when
 // no entry exists for the given key.
 func (c *BigCache) GetWithInfo(key string) ([]byte, Response, error) {
-	return c.GetWithInfoInto(key, nil)
-}
-
-// GetWithInfoInto reads the value and status as GetWithInfo does, using dst
-// as in GetInto. It copies to the start of dst, allocating a new slice if dst
-// is nil or too small. An expired entry still in the cache returns its value
-// with EntryStatus set to Expired.
-//
-// Reusing dst overwrites previous results. Concurrent readers should use
-// separate buffers. On error, GetWithInfoInto returns nil, a zero Response
-// and the error, leaving dst unchanged.
-func (c *BigCache) GetWithInfoInto(key string, dst []byte) ([]byte, Response, error) {
 	if len(key) > maxKeyLength {
 		return nil, Response{}, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
 	shard := c.getShard(hashedKey)
-	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()), dst)
+	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()))
 }
 
 // Set saves entry under the key

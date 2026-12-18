@@ -26,23 +26,14 @@ func writeTimestampAndHash(blob []byte, timestamp, hash uint64) {
 }
 
 func readEntry(data []byte) []byte {
-	return readEntryInto(data, nil)
-}
-
-func readEntryInto(data, dst []byte) []byte {
 	length := int(binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:]))
 	value := data[headersSizeInBytes+length:]
 
-	if dst != nil && cap(dst) >= len(value) {
-		dst = dst[:len(value)]
-		copy(dst, value)
-		return dst
-	}
-
 	// Matching len and copy sources lets Go skip zeroing the destination.
-	result := make([]byte, len(value))
-	copy(result, value)
-	return result
+	dst := make([]byte, len(value))
+	copy(dst, value)
+
+	return dst
 }
 
 func readTimestampFromEntry(data []byte) uint64 {

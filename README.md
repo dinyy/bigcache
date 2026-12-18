@@ -26,32 +26,6 @@ entry, _ := cache.Get("my-unique-key")
 fmt.Println(string(entry))
 ```
 
-### Reuse a read buffer
-
-`GetInto` copies the value to the start of a caller-owned slice. It uses the
-slice's capacity and returns a new slice if the buffer is nil or too small.
-Keep the returned slice after a successful read to reuse any extra capacity.
-
-```go
-buf := make([]byte, 0, 4096)
-for _, key := range keys {
-    value, err := cache.GetInto(key, buf)
-    if err != nil {
-        continue // The original buffer is unchanged.
-    }
-    fmt.Println(string(value))
-    buf = value
-}
-```
-
-Use a separate buffer for each concurrent reader. Finish using a value before
-reusing its buffer, or use `Get` when each result needs its own storage.
-
-To check expiration while reusing the same buffer, call
-`value, info, err := cache.GetWithInfoInto(key, buf)`. As with `GetWithInfo`,
-an expired entry still in the cache returns its value with
-`info.EntryStatus == bigcache.Expired` and a nil error.
-
 ### Custom initialization
 
 When cache load can be predicted in advance then it is better to use custom initialization because additional memory
