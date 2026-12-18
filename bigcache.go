@@ -139,12 +139,24 @@ func (c *BigCache) Close() error {
 // It returns an ErrEntryNotFound when
 // no entry exists for the given key.
 func (c *BigCache) Get(key string) ([]byte, error) {
+	return c.GetInto(key, nil)
+}
+
+// GetInto copies the value for key into dst, starting at index zero.
+// It ignores len(dst) and reuses the backing array if cap(dst) is sufficient.
+// If dst is nil or too small, GetInto returns a new slice.
+//
+// The caller owns the returned bytes. Reusing the buffer overwrites previous
+// results, so concurrent readers should use separate buffers.
+// On error, GetInto returns nil and leaves dst unchanged. A missing key
+// returns ErrEntryNotFound, as with Get.
+func (c *BigCache) GetInto(key string, dst []byte) ([]byte, error) {
 	if len(key) > maxKeyLength {
 		return nil, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
 	shard := c.getShard(hashedKey)
-	return shard.get(key, hashedKey)
+	return shard.get(key, hashedKey, dst)
 }
 
 // GetWithInfo reads entry for the key with Response info.

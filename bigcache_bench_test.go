@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -264,6 +266,61 @@ func BenchmarkReadHit(b *testing.B) {
 						if err != nil {
 							b.Error(err)
 							return
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+func BenchmarkGetInto(b *testing.B) {
+	for _, tc := range []struct {
+		name                         string
+		keyCount, keySize, valueSize int
+	}{
+		{"64B", 4096, 16, 64},
+		{"256B", 4096, 16, 256},
+		{"256B-key64", 4096, 64, 256},
+		{"4KiB", 256, 16, 4 << 10},
+		{"32KiB", 256, 16, 32 << 10},
+	} {
+		for _, method := range []string{"Get", "GetInto", "GetIntoGrow"} {
+			b.Run(method+"/"+tc.name, func(b *testing.B) {
+				cache, keys := newReadBenchmarkCache(b, tc.keyCount/4, tc.keyCount, tc.keySize, tc.valueSize)
+				// RunParallel starts one worker per P. Prepare private buffers outside the timer.
+				buffers := make([][]byte, runtime.GOMAXPROCS(0))
+				for i := range buffers {
+					switch method {
+					case "GetInto":
+						buffers[i] = make([]byte, 0, tc.valueSize)
+					case "GetIntoGrow":
+						// Deliberately supply a short buffer on every call.
+						buffers[i] = make([]byte, 0, tc.valueSize-1)
+					}
+				}
+				var next atomic.Uint32
+				b.ReportAllocs()
+				b.ResetTimer()
+				b.RunParallel(func(pb *testing.PB) {
+					worker := int(next.Add(1) - 1)
+					dst := buffers[worker]
+					i := worker * len(keys) / len(buffers)
+					for pb.Next() {
+						var got []byte
+						var err error
+						if method == "Get" {
+							got, err = cache.Get(keys[i])
+						} else {
+							got, err = cache.GetInto(keys[i], dst)
+						}
+						if err != nil || len(got) != tc.valueSize || got[0] != 'a' {
+							b.Errorf("unexpected read length %d, error %v", len(got), err)
+							return
+						}
+						i++
+						if i == len(keys) {
+							i = 0
 						}
 					}
 				})

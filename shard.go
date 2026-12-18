@@ -71,7 +71,7 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (ent
 	return entry, resp, nil
 }
 
-func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
+func (s *cacheShard) get(key string, hashedKey uint64, dst []byte) ([]byte, error) {
 	if len(key) > maxKeyLength {
 		return nil, ErrEntryNotFound
 	}
@@ -93,7 +93,7 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		}
 		return nil, ErrEntryNotFound
 	}
-	entry := readEntry(wrappedEntry)
+	entry := readEntryInto(wrappedEntry, dst)
 	s.unlockAfterHit(hashedKey)
 
 	return entry, nil

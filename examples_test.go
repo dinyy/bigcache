@@ -19,6 +19,35 @@ func Example() {
 	// Output: value
 }
 
+func ExampleBigCache_GetInto() {
+	cache, err := bigcache.New(context.Background(), bigcache.Config{
+		Shards: 1, LifeWindow: time.Minute, MaxEntrySize: 64,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer cache.Close()
+	keys := []string{"first", "second"}
+	for _, key := range keys {
+		if err := cache.Set(key, []byte(key)); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	buf := make([]byte, 0, 64)
+	for _, key := range keys {
+		value, err := cache.GetInto(key, buf)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(string(value))
+		buf = value // Keep the new buffer if GetInto had to grow it.
+	}
+	// Output:
+	// first
+	// second
+}
+
 func Example_custom() {
 	// When cache load can be predicted in advance then it is better to use custom initialization
 	// because additional memory allocation can be avoided in that way.
