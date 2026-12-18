@@ -275,6 +275,19 @@ func BenchmarkReadHit(b *testing.B) {
 }
 
 func BenchmarkGetInto(b *testing.B) {
+	benchmarkGetInto(b, false)
+}
+
+func BenchmarkGetWithInfoInto(b *testing.B) {
+	benchmarkGetInto(b, true)
+}
+
+func benchmarkGetInto(b *testing.B, withInfo bool) {
+	get := "Get"
+	if withInfo {
+		get = "GetWithInfo"
+	}
+	into := get + "Into"
 	for _, tc := range []struct {
 		name                         string
 		keyCount, keySize, valueSize int
@@ -285,16 +298,17 @@ func BenchmarkGetInto(b *testing.B) {
 		{"4KiB", 256, 16, 4 << 10},
 		{"32KiB", 256, 16, 32 << 10},
 	} {
-		for _, method := range []string{"Get", "GetInto", "GetIntoGrow"} {
+		for _, method := range []string{get, into, into + "Grow"} {
 			b.Run(method+"/"+tc.name, func(b *testing.B) {
 				cache, keys := newReadBenchmarkCache(b, tc.keyCount/4, tc.keyCount, tc.keySize, tc.valueSize)
+				ordinary := method == get
 				// RunParallel starts one worker per P. Prepare private buffers outside the timer.
 				buffers := make([][]byte, runtime.GOMAXPROCS(0))
 				for i := range buffers {
 					switch method {
-					case "GetInto":
+					case into:
 						buffers[i] = make([]byte, 0, tc.valueSize)
-					case "GetIntoGrow":
+					case into + "Grow":
 						// Deliberately supply a short buffer on every call.
 						buffers[i] = make([]byte, 0, tc.valueSize-1)
 					}
@@ -309,13 +323,19 @@ func BenchmarkGetInto(b *testing.B) {
 					for pb.Next() {
 						var got []byte
 						var err error
-						if method == "Get" {
+						var info Response
+						switch {
+						case withInfo && ordinary:
+							got, info, err = cache.GetWithInfo(keys[i])
+						case withInfo:
+							got, info, err = cache.GetWithInfoInto(keys[i], dst)
+						case ordinary:
 							got, err = cache.Get(keys[i])
-						} else {
+						default:
 							got, err = cache.GetInto(keys[i], dst)
 						}
-						if err != nil || len(got) != tc.valueSize || got[0] != 'a' {
-							b.Errorf("unexpected read length %d, error %v", len(got), err)
+						if err != nil || info.EntryStatus != 0 || len(got) != tc.valueSize || got[0] != 'a' {
+							b.Errorf("unexpected read length %d, status %v, error %v", len(got), info.EntryStatus, err)
 							return
 						}
 						i++

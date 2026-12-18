@@ -47,6 +47,11 @@ for _, key := range keys {
 Use a separate buffer for each concurrent reader. Finish using a value before
 reusing its buffer, or use `Get` when each result needs its own storage.
 
+To check expiration while reusing the same buffer, call
+`value, info, err := cache.GetWithInfoInto(key, buf)`. As with `GetWithInfo`,
+an expired entry still in the cache returns its value with
+`info.EntryStatus == bigcache.Expired` and a nil error.
+
 ### Custom initialization
 
 When cache load can be predicted in advance then it is better to use custom initialization because additional memory

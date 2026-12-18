@@ -80,6 +80,66 @@ func TestGetIntoErrorsAndStats(t *testing.T) {
 	assertEqual(t, uint32(1), cache.KeyMetadata("key").RequestCount)
 }
 
+func TestGetWithInfoInto(t *testing.T) {
+	clock := &mockedClock{value: 100}
+	cache, err := newBigCache(context.Background(), Config{
+		Shards: 1, LifeWindow: 5 * time.Second, MaxEntrySize: 64, StatsEnabled: true, Hasher: hashStub(1),
+	}, clock)
+	noError(t, err)
+	defer cache.Close()
+
+	dst := []byte(".........")
+	checkMiss := func(key string) {
+		t.Helper()
+		got, info, err := cache.GetWithInfoInto(key, dst)
+		if err != ErrEntryNotFound || got != nil || info != (Response{}) || string(dst) != "........." {
+			t.Fatalf("unexpected miss result %q, %v, %v, dst=%q", got, info, err, dst)
+		}
+	}
+	checkMiss("absent")
+	noError(t, cache.Set("key", []byte("value")))
+	checkMiss("collision")
+	checkMiss(strings.Repeat("x", maxKeyLength+1))
+
+	for _, tc := range []struct {
+		now    int64
+		status RemoveReason
+	}{{99, 0}, {104, 0}, {105, Expired}, {106, Expired}} {
+		clock.set(tc.now)
+		got, info, err := cache.GetWithInfoInto("key", dst[1:1:6])
+		noError(t, err)
+		assertEqual(t, Response{EntryStatus: tc.status}, info)
+		if string(got) != "value" || &got[0] != &dst[1] || string(dst) != ".value..." {
+			t.Fatalf("unexpected value at %d: %q, dst=%q", tc.now, got, dst)
+		}
+		got[0] = 'X' // Neither the stored value nor subsequent reads should change.
+	}
+	assertEqual(t, Stats{Hits: 4, Misses: 1, Collisions: 1}, cache.Stats())
+	assertEqual(t, uint32(4), cache.KeyMetadata("key").RequestCount)
+
+	short := []byte("....")
+	grown, info, err := cache.GetWithInfoInto("key", short)
+	noError(t, err)
+	assertEqual(t, Response{EntryStatus: Expired}, info)
+	assertEqual(t, "....", string(short))
+	assertEqual(t, "value", string(grown))
+	noError(t, cache.Set("key", []byte("ok")))
+	got, info, err := cache.GetWithInfoInto("key", grown)
+	noError(t, err)
+	if info != (Response{}) || string(got) != "ok" || &got[0] != &grown[0] {
+		t.Fatalf("unexpected result after overwrite: %q, %v", got, info)
+	}
+
+	noError(t, cache.Set("key", nil))
+	for _, buf := range [][]byte{nil, dst} {
+		empty, info, err := cache.GetWithInfoInto("key", buf)
+		noError(t, err)
+		if info != (Response{}) || empty == nil || len(empty) != 0 || cap(empty) != cap(buf) {
+			t.Fatalf("unexpected empty value: %#v, %v", empty, info)
+		}
+	}
+}
+
 func TestGetIntoConcurrent(t *testing.T) {
 	cache, err := New(context.Background(), Config{Shards: 1, LifeWindow: time.Hour, MaxEntrySize: 128})
 	if err != nil {
@@ -89,15 +149,22 @@ func TestGetIntoConcurrent(t *testing.T) {
 	a, b := bytes.Repeat([]byte{'a'}, 128), bytes.Repeat([]byte{'b'}, 128)
 	noError(t, cache.Set("key", a))
 	var wg sync.WaitGroup
-	for range 4 {
+	for i := range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			dst := make([]byte, 0, len(a))
 			for range 500 {
-				got, err := cache.GetInto("key", dst)
-				if err != nil || (!bytes.Equal(got, a) && !bytes.Equal(got, b)) {
-					t.Errorf("inconsistent value %q, %v", got, err)
+				var got []byte
+				var info Response
+				var err error
+				if i%2 == 0 {
+					got, err = cache.GetInto("key", dst)
+				} else {
+					got, info, err = cache.GetWithInfoInto("key", dst)
+				}
+				if err != nil || info != (Response{}) || (!bytes.Equal(got, a) && !bytes.Equal(got, b)) {
+					t.Errorf("inconsistent value %q, %v, %v", got, info, err)
 					return
 				}
 				got[0] = 'x'
@@ -126,5 +193,14 @@ func TestGetIntoAllocs(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("GetInto allocated %g times per hit with sufficient capacity", allocs)
+	}
+	allocs = testing.AllocsPerRun(100, func() {
+		got, info, err := cache.GetWithInfoInto("key", dst)
+		if err != nil || info != (Response{}) || len(got) != 256 {
+			t.Fatalf("GetWithInfoInto returned %d bytes, %v, %v", len(got), info, err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("GetWithInfoInto allocated %g times per hit with sufficient capacity", allocs)
 	}
 }

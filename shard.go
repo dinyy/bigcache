@@ -39,7 +39,7 @@ type cacheShard struct {
 	hashmapStats map[uint64]uint32
 }
 
-func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (entry []byte, resp Response, err error) {
+func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, dst []byte) (entry []byte, resp Response, err error) {
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
@@ -60,7 +60,7 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (ent
 		return nil, resp, ErrEntryNotFound
 	}
 
-	entry = readEntry(wrappedEntry)
+	entry = readEntryInto(wrappedEntry, dst)
 	if s.isExpired(wrappedEntry, currentTime) {
 		resp.EntryStatus = Expired
 	}

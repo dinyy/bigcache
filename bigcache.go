@@ -25,7 +25,7 @@ type BigCache struct {
 	closeOnce  sync.Once
 }
 
-// Response will contain metadata about the entry for which GetWithInfo(key) was called
+// Response contains entry metadata returned by GetWithInfo and GetWithInfoInto.
 type Response struct {
 	EntryStatus RemoveReason
 }
@@ -163,12 +163,24 @@ func (c *BigCache) GetInto(key string, dst []byte) ([]byte, error) {
 // It returns an ErrEntryNotFound when
 // no entry exists for the given key.
 func (c *BigCache) GetWithInfo(key string) ([]byte, Response, error) {
+	return c.GetWithInfoInto(key, nil)
+}
+
+// GetWithInfoInto reads the value and status as GetWithInfo does, using dst
+// as in GetInto. It copies to the start of dst, allocating a new slice if dst
+// is nil or too small. An expired entry still in the cache returns its value
+// with EntryStatus set to Expired.
+//
+// Reusing dst overwrites previous results. Concurrent readers should use
+// separate buffers. On error, GetWithInfoInto returns nil, a zero Response
+// and the error, leaving dst unchanged.
+func (c *BigCache) GetWithInfoInto(key string, dst []byte) ([]byte, Response, error) {
 	if len(key) > maxKeyLength {
 		return nil, Response{}, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
 	shard := c.getShard(hashedKey)
-	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()))
+	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()), dst)
 }
 
 // Set saves entry under the key
