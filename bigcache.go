@@ -16,6 +16,7 @@ const (
 // therefore entries (de)serialization in front of the cache will be needed in most use cases.
 type BigCache struct {
 	shards     []*cacheShard
+	primary    []primaryIndex
 	lifeWindow uint64
 	clock      clock
 	hash       Hasher
@@ -100,8 +101,17 @@ func newBigCache(ctx context.Context, config Config, clock clock) (*BigCache, er
 		onRemove = cache.providedOnRemoveWithReason
 	}
 
-	for i := 0; i < config.Shards; i++ {
-		cache.shards[i] = initNewShard(config, onRemove, clock)
+	// Allocate the optional indexes together. The slice never moves or
+	// grows, and each shard keeps a pointer to its own index across resets.
+	if !config.StatsEnabled && config.initialMapSize() >= primarySize {
+		cache.primary = make([]primaryIndex, config.Shards)
+	}
+	for i := range cache.shards {
+		var primary *primaryIndex
+		if cache.primary != nil {
+			primary = &cache.primary[i]
+		}
+		cache.shards[i] = initNewShard(config, onRemove, clock, primary)
 	}
 
 	if config.CleanWindow > 0 {
@@ -143,8 +153,8 @@ func (c *BigCache) Get(key string) ([]byte, error) {
 		return nil, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
-	shard := c.getShard(hashedKey)
-	return shard.get(key, hashedKey)
+	shard, primary := c.shardAndIndex(hashedKey)
+	return shard.get(key, hashedKey, primary)
 }
 
 // GetWithInfo reads entry for the key with Response info.
@@ -155,8 +165,8 @@ func (c *BigCache) GetWithInfo(key string) ([]byte, Response, error) {
 		return nil, Response{}, ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
-	shard := c.getShard(hashedKey)
-	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()))
+	shard, primary := c.shardAndIndex(hashedKey)
+	return shard.getWithInfo(key, hashedKey, uint64(c.clock.Epoch()), primary)
 }
 
 // Set saves entry under the key
@@ -165,8 +175,8 @@ func (c *BigCache) Set(key string, entry []byte) error {
 		return ErrKeyTooLong
 	}
 	hashedKey := c.hash.Sum64(key)
-	shard := c.getShard(hashedKey)
-	return shard.set(key, hashedKey, entry)
+	shard, primary := c.shardAndIndex(hashedKey)
+	return shard.set(key, hashedKey, entry, primary)
 }
 
 // Append appends entry under the key if key exists, otherwise
@@ -177,8 +187,8 @@ func (c *BigCache) Append(key string, entry []byte) error {
 		return ErrKeyTooLong
 	}
 	hashedKey := c.hash.Sum64(key)
-	shard := c.getShard(hashedKey)
-	return shard.append(key, hashedKey, entry)
+	shard, primary := c.shardAndIndex(hashedKey)
+	return shard.append(key, hashedKey, entry, primary)
 }
 
 // Delete removes the key
@@ -187,8 +197,8 @@ func (c *BigCache) Delete(key string) error {
 		return ErrEntryNotFound
 	}
 	hashedKey := c.hash.Sum64(key)
-	shard := c.getShard(hashedKey)
-	return shard.del(hashedKey)
+	shard, primary := c.shardAndIndex(hashedKey)
+	return shard.del(hashedKey, primary)
 }
 
 // Reset empties all cache shards
@@ -271,6 +281,18 @@ func (c *BigCache) cleanUp(currentTimestamp uint64) {
 
 func (c *BigCache) getShard(hashedKey uint64) (shard *cacheShard) {
 	return c.shards[hashedKey&c.shardMask]
+}
+
+// shardAndIndex computes both addresses from the hash without waiting for
+// a load through the shard. Only the addresses are immutable. The caller
+// must hold the shard lock before reading any index entry.
+func (c *BigCache) shardAndIndex(hash uint64) (*cacheShard, *primaryIndex) {
+	i := hash & c.shardMask
+	shard := c.shards[i]
+	if c.primary == nil {
+		return shard, nil
+	}
+	return shard, &c.primary[i]
 }
 
 func (c *BigCache) providedOnRemove(wrappedEntry []byte, reason RemoveReason) {

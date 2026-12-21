@@ -17,7 +17,7 @@ type Metadata struct {
 
 type cacheShard struct {
 	// Group the fields read on a hit before the two fields readers modify.
-	primary      *[primarySize]primaryEntry
+	primary      *primaryIndex
 	hashmap      map[uint64]int
 	entries      queue.BytesQueue
 	metadata     *entryStats
@@ -40,9 +40,9 @@ type cacheShard struct {
 	appendBuffer   []byte
 }
 
-func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (entry []byte, resp Response, err error) {
+func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, primary *primaryIndex) (entry []byte, resp Response, err error) {
 	s.lock.RLock()
-	wrappedEntry, err := s.getWrappedEntry(hashedKey)
+	wrappedEntry, err := s.loadEntry(s.lookupIndex(hashedKey, primary))
 	if err != nil {
 		s.lock.RUnlock()
 		return nil, resp, err
@@ -60,9 +60,9 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64) (ent
 	return entry, resp, nil
 }
 
-func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
+func (s *cacheShard) get(key string, hashedKey uint64, primary *primaryIndex) ([]byte, error) {
 	s.lock.RLock()
-	wrappedEntry, err := s.getWrappedEntry(hashedKey)
+	wrappedEntry, err := s.loadEntry(s.lookupIndex(hashedKey, primary))
 	if err != nil {
 		s.lock.RUnlock()
 		return nil, err
@@ -90,9 +90,8 @@ func (s *cacheShard) unlockAfterCollision(wrappedEntry []byte, key string, hashe
 	}
 }
 
-func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
-	// The common case (no per-key stats) goes straight to the queue.
-	itemIndex := s.lookupIndex(hashedKey)
+func (s *cacheShard) loadEntry(itemIndex int) ([]byte, error) {
+	// Without per-key stats, a positive index is a direct queue offset.
 	if itemIndex <= 0 {
 		if itemIndex == 0 {
 			s.miss()
@@ -110,8 +109,8 @@ func (s *cacheShard) getWrappedEntry(hashedKey uint64) ([]byte, error) {
 	return wrappedEntry, err
 }
 
-func (s *cacheShard) getValidWrapEntry(key string, hashedKey uint64) ([]byte, error) {
-	wrappedEntry, err := s.getWrappedEntry(hashedKey)
+func (s *cacheShard) getValidWrapEntry(key string, hashedKey uint64, primary *primaryIndex) ([]byte, error) {
+	wrappedEntry, err := s.loadEntry(s.lookupIndex(hashedKey, primary))
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +128,7 @@ func (s *cacheShard) getValidWrapEntry(key string, hashedKey uint64) ([]byte, er
 	return wrappedEntry, nil
 }
 
-func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
+func (s *cacheShard) set(key string, hashedKey uint64, entry []byte, primary *primaryIndex) error {
 	if len(key) > maxKeyLength {
 		return ErrKeyTooLong
 	}
@@ -137,7 +136,7 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 
 	s.lock.Lock()
 
-	if previousIndex := s.itemIndex(hashedKey); previousIndex != 0 {
+	if previousIndex := s.itemIndex(hashedKey, primary); previousIndex != 0 {
 		if previousEntry, err := s.entries.Get(previousIndex); err == nil {
 			resetHashFromEntry(previousEntry)
 		}
@@ -226,12 +225,12 @@ func (s *cacheShard) appendToEntryWithoutLock(currentTimestamp, hashedKey uint64
 	}
 }
 
-func (s *cacheShard) append(key string, hashedKey uint64, entry []byte) error {
+func (s *cacheShard) append(key string, hashedKey uint64, entry []byte, primary *primaryIndex) error {
 	if len(key) > maxKeyLength {
 		return ErrKeyTooLong
 	}
 	s.lock.Lock()
-	wrappedEntry, err := s.getValidWrapEntry(key, hashedKey)
+	wrappedEntry, err := s.getValidWrapEntry(key, hashedKey, primary)
 
 	if err == ErrEntryNotFound {
 		err = s.addNewWithoutLock(uint64(s.clock.Epoch()), key, hashedKey, entry)
@@ -249,11 +248,11 @@ func (s *cacheShard) append(key string, hashedKey uint64, entry []byte) error {
 	return err
 }
 
-func (s *cacheShard) del(hashedKey uint64) error {
+func (s *cacheShard) del(hashedKey uint64, primary *primaryIndex) error {
 	// Optimistic pre-check using only readlock
 	s.lock.RLock()
 	{
-		itemIndex := s.itemIndex(hashedKey)
+		itemIndex := s.itemIndex(hashedKey, primary)
 
 		if itemIndex == 0 {
 			s.lock.RUnlock()
@@ -273,7 +272,7 @@ func (s *cacheShard) del(hashedKey uint64) error {
 	{
 		// After obtaining the writelock, we need to read the same again,
 		// since the data delivered earlier may be stale now
-		itemIndex := s.itemIndex(hashedKey)
+		itemIndex := s.itemIndex(hashedKey, primary)
 
 		if itemIndex == 0 {
 			s.lock.Unlock()
@@ -332,7 +331,7 @@ func (s *cacheShard) getEntryInfo(hashedKey uint64) EntryInfo {
 	s.lock.RLock()
 	defer s.lock.RUnlock()
 
-	entry, err := s.getWrappedEntry(hashedKey)
+	entry, err := s.loadEntry(s.lookupIndex(hashedKey, s.primary))
 	if err != nil {
 		return EntryInfo{err: err}
 	}
@@ -387,7 +386,7 @@ func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
 func (s *cacheShard) reset(config Config) {
 	mapSize := config.initialMapSize()
 	if s.primary != nil {
-		mapSize -= primarySize
+		mapSize = overflowMapSize(mapSize)
 	}
 	s.lock.Lock()
 	s.hashmap = make(map[uint64]int, mapSize)
@@ -482,17 +481,15 @@ func (s *cacheShard) collision() {
 	s.stats.collisions.Add(1)
 }
 
-func initNewShard(config Config, callback onRemoveCallback, clock clock) *cacheShard {
+func initNewShard(config Config, callback onRemoveCallback, clock clock, primary *primaryIndex) *cacheShard {
 	bytesQueueInitialCapacity := config.initialShardSize() * config.MaxEntrySize
 	maximumShardSizeInBytes := config.maximumShardSizeInBytes()
 	if maximumShardSizeInBytes > 0 && bytesQueueInitialCapacity > maximumShardSizeInBytes {
 		bytesQueueInitialCapacity = maximumShardSizeInBytes
 	}
 	mapSize := config.initialMapSize()
-	var primary *[primarySize]primaryEntry
-	if !config.StatsEnabled && mapSize >= primarySize {
-		primary = new([primarySize]primaryEntry)
-		mapSize -= primarySize
+	if primary != nil {
+		mapSize = overflowMapSize(mapSize)
 	}
 	return &cacheShard{
 		primary:  primary,

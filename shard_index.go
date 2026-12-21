@@ -6,6 +6,8 @@ package bigcache
 const primarySize = 256
 const deletedIndex = -1
 
+type primaryIndex [primarySize]primaryEntry
+
 type primaryEntry struct {
 	hash  uint64
 	index int
@@ -13,6 +15,13 @@ type primaryEntry struct {
 
 func primarySlot(hash uint64) uint64 {
 	return (hash >> 10) & (primarySize - 1)
+}
+
+// A full shard still has empty primary slots because hashes collide.
+// Reserve roughly half the estimate plus some headroom for collisions
+// until the estimate is large enough to fill most primary slots.
+func overflowMapSize(estimate int) int {
+	return max(estimate-primarySize, estimate/2+primarySize/16)
 }
 
 // Positive map values are direct queue offsets. With per-key stats enabled,
@@ -36,9 +45,9 @@ func newEntryStats(enabled bool, capacity int) *entryStats {
 	return &entryStats{slots: make([]entrySlot, 0, capacity)}
 }
 
-func (s *cacheShard) lookupIndex(key uint64) int {
-	if s.primary != nil {
-		slot := &s.primary[primarySlot(key)]
+func (s *cacheShard) lookupIndex(key uint64, primary *primaryIndex) int {
+	if primary != nil {
+		slot := &primary[primarySlot(key)]
 		if slot.hash == key && slot.index > 0 {
 			return slot.index
 		}
@@ -49,8 +58,8 @@ func (s *cacheShard) lookupIndex(key uint64) int {
 	return s.hashmap[key]
 }
 
-func (s *cacheShard) itemIndex(key uint64) int {
-	index := s.lookupIndex(key)
+func (s *cacheShard) itemIndex(key uint64, primary *primaryIndex) int {
+	index := s.lookupIndex(key, primary)
 	if index < 0 {
 		return s.metadata.slots[-index-1].index
 	}
@@ -74,7 +83,6 @@ func (s *cacheShard) storeIndex(key uint64, index int) {
 				*slot = primaryEntry{hash: key, index: index}
 				s.primaryCount++
 				return
-
 			}
 		}
 		s.hashmap[key] = index

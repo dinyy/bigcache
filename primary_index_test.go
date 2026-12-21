@@ -77,3 +77,34 @@ func TestPrimaryIndexAllocation(t *testing.T) {
 		noError(t, c.Close())
 	}
 }
+
+func TestPrimaryIndexAcrossShards(t *testing.T) {
+	const shards = 4
+	cfg := Config{Shards: shards, LifeWindow: time.Hour, MaxEntriesInWindow: shards * primarySize, MaxEntrySize: 128}
+	cache, err := New(context.Background(), cfg)
+	noError(t, err)
+	defer cache.Close()
+
+	for round := 0; round < 2; round++ {
+		for i := 0; i < cfg.MaxEntriesInWindow; i++ {
+			key := fmt.Sprint(i)
+			noError(t, cache.Set(key, []byte(fmt.Sprintf("%d/%s", round, key))))
+		}
+		assertEqual(t, cfg.MaxEntriesInWindow, cache.Len())
+		for i := 0; i < cfg.MaxEntriesInWindow; i++ {
+			key := fmt.Sprint(i)
+			want := fmt.Sprintf("%d/%s", round, key)
+			value, err := cache.Get(key)
+			noError(t, err)
+			assertEqual(t, want, string(value))
+			value, _, err = cache.GetWithInfo(key)
+			noError(t, err)
+			assertEqual(t, want, string(value))
+		}
+		noError(t, cache.Reset())
+		assertEqual(t, 0, cache.Len())
+		if _, err := cache.Get("0"); err != ErrEntryNotFound {
+			t.Fatalf("Get after reset returned %v", err)
+		}
+	}
+}

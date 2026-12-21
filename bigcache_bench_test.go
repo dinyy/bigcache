@@ -281,16 +281,30 @@ func BenchmarkReadRandom64(b *testing.B) {
 	benchmarkReadRandom(b, false, 64)
 }
 
+// Keep the default capacity while varying the live key set so the
+// primary index is exercised even when there are few keys per shard.
+func BenchmarkReadRandomDefault64(b *testing.B) {
+	benchmarkReadRandomConfig(b, DefaultConfig(time.Hour), 64)
+}
+
 func BenchmarkReadRandomWithStats(b *testing.B) {
 	benchmarkReadRandom(b, true, 256)
 }
 
 func benchmarkReadRandom(b *testing.B, statsEnabled bool, valueSize int) {
-	const shards = 1024
+	benchmarkReadRandomConfig(b, Config{
+		Shards:       1024,
+		LifeWindow:   time.Hour,
+		StatsEnabled: statsEnabled,
+		MaxEntrySize: valueSize,
+	}, valueSize)
+}
+
+func benchmarkReadRandomConfig(b *testing.B, cfg Config, valueSize int) {
 	for _, perShard := range []int{4, 64} {
 		for _, method := range []string{"Get", "GetWithInfo"} {
 			b.Run(fmt.Sprintf("%s/%d-per-shard", method, perShard), func(b *testing.B) {
-				cache, keys := newReadBenchmarkCacheWithStats(b, shards, shards*perShard, 16, valueSize, statsEnabled)
+				cache, keys := newReadBenchmarkCacheWithConfig(b, cfg, cfg.Shards*perShard, 16, valueSize)
 				b.ReportAllocs()
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
@@ -361,18 +375,19 @@ func BenchmarkIteratorScan(b *testing.B) {
 
 func newReadBenchmarkCache(b *testing.B, shards, keyCount, keySize, valueSize int) (*BigCache, []string) {
 	b.Helper()
-	return newReadBenchmarkCacheWithStats(b, shards, keyCount, keySize, valueSize, false)
+	return newReadBenchmarkCacheWithConfig(b, Config{
+		Shards:       shards,
+		LifeWindow:   time.Hour,
+		MaxEntrySize: valueSize,
+	}, keyCount, keySize, valueSize)
 }
 
-func newReadBenchmarkCacheWithStats(b *testing.B, shards, keyCount, keySize, valueSize int, statsEnabled bool) (*BigCache, []string) {
+func newReadBenchmarkCacheWithConfig(b *testing.B, cfg Config, keyCount, keySize, valueSize int) (*BigCache, []string) {
 	b.Helper()
-	cache, err := New(context.Background(), Config{
-		StatsEnabled:       statsEnabled,
-		Shards:             shards,
-		LifeWindow:         time.Hour,
-		MaxEntriesInWindow: keyCount,
-		MaxEntrySize:       valueSize,
-	})
+	if cfg.MaxEntriesInWindow == 0 {
+		cfg.MaxEntriesInWindow = keyCount
+	}
+	cache, err := New(context.Background(), cfg)
 	if err != nil {
 		b.Fatal(err)
 	}
