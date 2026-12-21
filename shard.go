@@ -62,8 +62,21 @@ func (s *cacheShard) getWithInfo(key string, hashedKey, currentTime uint64, prim
 
 func (s *cacheShard) get(key string, hashedKey uint64, primary *primaryIndex) ([]byte, error) {
 	s.lock.RLock()
-	wrappedEntry, err := s.loadEntry(s.lookupIndex(hashedKey, primary))
+	index := s.lookupIndex(hashedKey, primary)
+	var counter *uint32
+	if index < 0 {
+		slot := &s.metadata.slots[-index-1]
+		index = slot.index
+		counter = &slot.requests
+	}
+	if index == 0 {
+		s.miss()
+		s.lock.RUnlock()
+		return nil, ErrEntryNotFound
+	}
+	wrappedEntry, err := s.entries.Get(index)
 	if err != nil {
+		s.miss()
 		s.lock.RUnlock()
 		return nil, err
 	}
@@ -72,7 +85,11 @@ func (s *cacheShard) get(key string, hashedKey uint64, primary *primaryIndex) ([
 		return nil, ErrEntryNotFound
 	}
 	entry := readEntryWithKeyLength(wrappedEntry, len(key))
-	s.unlockAfterHit(hashedKey)
+	s.stats.hits.Add(1)
+	if counter != nil {
+		atomic.AddUint32(counter, 1)
+	}
+	s.lock.RUnlock()
 
 	return entry, nil
 }

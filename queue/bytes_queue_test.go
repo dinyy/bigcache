@@ -177,6 +177,7 @@ func TestPushAtHeaderSizeBoundaries(t *testing.T) {
 
 func TestPeekInvalidBlockSize(t *testing.T) {
 	for _, record := range [][]byte{
+		{0}, {2}, {3, 0}, // invalid one-byte lengths at the end of the ring
 		{0, 0, 0}, {0x81, 0, 0}, {0x82, 0x80, 0}, // smaller than the header
 		{4, 0, 0}, {0x80, 1, 0}, {0x80, 0x80, 1}, // larger than the buffer
 		{0x80}, {0x80, 0x80}, {0x80, 0x80, 0x80}, // truncated headers

@@ -260,20 +260,25 @@ func (q *BytesQueue) peekCheckErr(index int) error {
 
 // peek returns the entry and its total size, including the varint header.
 func (q *BytesQueue) peek(index int) ([]byte, int, error) {
-	err := q.peekCheckErr(index)
-	if err != nil {
-		return nil, 0, err
+	if q.count == 0 {
+		return nil, 0, errEmptyQueue
+	}
+	if index <= 0 {
+		return nil, 0, errInvalidIndex
+	}
+	if index >= len(q.array) {
+		return nil, 0, errIndexOutOfBounds
 	}
 
 	// Load the first byte before slicing so arm64 can use index directly
 	// without waiting for the slice base address.
 	first := q.array[index]
 	src := q.array[index:]
-	// One bounds check covers the first three bytes of the header.
+	// A single-byte header needs no lookahead, even at the end of the ring.
+	if first < 0x80 {
+		return readBlock(src, uint64(first), 1)
+	}
 	if len(src) >= 3 {
-		if first < 0x80 {
-			return readBlock(src, uint64(first), 1)
-		}
 		size := uint64(first & 0x7f)
 		if src[1] < 0x80 {
 			return readBlock(src, size|uint64(src[1])<<7, 2)
