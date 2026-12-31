@@ -162,6 +162,11 @@ func (s *cacheShard) getOldestEntry() ([]byte, error) {
 func (s *cacheShard) getEntry(index int) ([]byte, error) {
 	s.lock.RLock()
 	entry, err := s.entries.Get(index)
+	// The iterator decodes the key and value after releasing the lock.
+	// A writer may reuse this queue slot as soon as RUnlock returns.
+	if err == nil {
+		entry = append([]byte(nil), entry...)
+	}
 	s.lock.RUnlock()
 
 	return entry, err

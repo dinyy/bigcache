@@ -33,8 +33,8 @@ func readEntry(data []byte) []byte {
 	length := binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:])
 
 	// copy on read
-	dst := make([]byte, len(data)-int(headersSizeInBytes+length))
-	copy(dst, data[headersSizeInBytes+length:])
+	dst := make([]byte, len(data)-headersSizeInBytes-int(length))
+	copy(dst, data[headersSizeInBytes+int(length):])
 
 	return dst
 }
@@ -47,10 +47,7 @@ func readKeyFromEntry(data []byte) string {
 	length := binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:])
 
 	// copy on read
-	dst := make([]byte, length)
-	copy(dst, data[headersSizeInBytes:headersSizeInBytes+length])
-
-	return bytesToString(dst)
+	return bytesToString(data[headersSizeInBytes : headersSizeInBytes+int(length)])
 }
 
 func readHashFromEntry(data []byte) uint64 {
