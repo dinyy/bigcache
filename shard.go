@@ -60,6 +60,9 @@ func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, re
 }
 
 func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
+	return s.getInto(key, hashedKey, nil)
+}
+func (s *cacheShard) getInto(key string, hashedKey uint64, dst []byte) ([]byte, error) {
 	s.lock.RLock()
 	wrappedEntry, err := s.getWrappedEntry(hashedKey)
 	if err != nil {
@@ -74,7 +77,7 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		}
 		return nil, ErrEntryNotFound
 	}
-	entry := readEntry(wrappedEntry)
+	entry := readEntryInto(wrappedEntry, dst)
 	s.lock.RUnlock()
 	s.hit(hashedKey)
 

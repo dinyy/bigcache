@@ -45,10 +45,18 @@ func appendToWrappedEntry(timestamp uint64, wrappedEntry []byte, entry []byte, b
 }
 
 func readEntry(data []byte) []byte {
+	return readEntryInto(data, nil)
+}
+func readEntryInto(data, dst []byte) []byte {
 	length := binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:])
 
 	// copy on read
-	dst := make([]byte, len(data)-int(headersSizeInBytes+length))
+	n := len(data) - int(headersSizeInBytes+length)
+	if dst == nil || cap(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
 	copy(dst, data[headersSizeInBytes+length:])
 
 	return dst
