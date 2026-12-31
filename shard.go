@@ -41,11 +41,11 @@ func (s *cacheShard) getWithInfo(key string, hashedKey uint64) (entry []byte, re
 		s.lock.RUnlock()
 		return nil, resp, err
 	}
-	if entryKey := readKeyFromEntry(wrappedEntry); key != entryKey {
+	if !compareKeyFromEntry(wrappedEntry, key) {
 		s.lock.RUnlock()
 		s.collision()
 		if s.isVerbose {
-			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, entryKey, hashedKey)
+			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, readKeyFromEntry(wrappedEntry), hashedKey)
 		}
 		return nil, resp, ErrEntryNotFound
 	}
@@ -66,11 +66,11 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		s.lock.RUnlock()
 		return nil, err
 	}
-	if entryKey := readKeyFromEntry(wrappedEntry); key != entryKey {
+	if !compareKeyFromEntry(wrappedEntry, key) {
 		s.lock.RUnlock()
 		s.collision()
 		if s.isVerbose {
-			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, entryKey, hashedKey)
+			s.logger.Printf("Collision detected. Both %q and %q have the same hash %x", key, readKeyFromEntry(wrappedEntry), hashedKey)
 		}
 		return nil, ErrEntryNotFound
 	}
