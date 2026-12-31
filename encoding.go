@@ -50,6 +50,13 @@ func readKeyFromEntry(data []byte) string {
 	return bytesToString(data[headersSizeInBytes : headersSizeInBytes+int(length)])
 }
 
+// The caller holds the shard lock. Compare in place, retaining neither
+// the queue slice nor an alias to it after the lock is released.
+func compareKeyFromEntry(data []byte, key string) bool {
+	length := binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:])
+	return string(data[headersSizeInBytes:headersSizeInBytes+int(length)]) == key
+}
+
 func readHashFromEntry(data []byte) uint64 {
 	return binary.LittleEndian.Uint64(data[timestampSizeInBytes:])
 }
