@@ -35,7 +35,8 @@ type Config struct {
 	// Ignored if OnRemove is specified.
 	OnRemoveWithReason func(key string, entry []byte, reason RemoveReason)
 
-	onRemoveFilter int
+	onRemoveFilter    int
+	initialQueueBytes int
 
 	// Logger is a logging interface and used in combination with `Verbose`
 	// Defaults to `DefaultLogger()`
@@ -82,5 +83,15 @@ func (c Config) OnRemoveFilterSet(reasons ...RemoveReason) Config {
 		c.onRemoveFilter |= 1 << uint(reasons[i])
 	}
 
+	return c
+}
+
+// WithInitialQueueBytes returns a config that initially backs at most n
+// bytes of each shard queue. The rest is allocated on demand. This saves
+// memory for sparse workloads at the cost of copies on a shard's first
+// burst. It does not change the index hint, eviction threshold or hard
+// limit. A nonpositive n restores eager allocation.
+func (c Config) WithInitialQueueBytes(n int) Config {
+	c.initialQueueBytes = n
 	return c
 }

@@ -45,8 +45,20 @@ type queueError struct {
 // Initial capacity is used in bytes array allocation
 // When verbose flag is set then information about memory allocation are printed
 func NewBytesQueue(initialCapacity int, maxCapacity int, verbose bool) *BytesQueue {
+	return NewBytesQueueWithBacking(initialCapacity, maxCapacity, verbose, 0)
+}
+
+// NewBytesQueueWithBacking preserves the logical ring size, but allocates
+// only its first n bytes up front. A nonpositive n allocates the whole ring.
+// Capacity reports the size actually allocated. As for NewBytesQueue,
+// callers must not retain queue slices across mutations.
+func NewBytesQueueWithBacking(initialCapacity, maxCapacity int, verbose bool, n int) *BytesQueue {
+	size := initialCapacity
+	if n > 0 && n < size {
+		size = n
+	}
 	return &BytesQueue{
-		array:           make([]byte, initialCapacity),
+		array:           make([]byte, size),
 		capacity:        initialCapacity,
 		maxCapacity:     maxCapacity,
 		headerBuffer:    make([]byte, headerEntrySize),
@@ -73,7 +85,12 @@ func (q *BytesQueue) Push(data []byte) (int, error) {
 	dataLen := len(data)
 
 	if q.availableSpaceAfterTail() < dataLen+headerEntrySize {
-		if q.availableSpaceBeforeHead() >= dataLen+headerEntrySize {
+		if len(q.array) < q.capacity && q.tail >= q.head && q.capacity-q.tail >= dataLen+headerEntrySize {
+			// A physical boundary inside the existing ring must never wrap
+			// the tail or trigger eviction. At a real boundary keep the
+			// original wrap / grow / reject decision.
+			q.growBacking(q.tail + dataLen + headerEntrySize)
+		} else if q.availableSpaceBeforeHead() >= dataLen+headerEntrySize {
 			q.tail = leftMarginIndex
 		} else if q.capacity+headerEntrySize+dataLen >= q.maxCapacity && q.maxCapacity > 0 {
 			return -1, &queueError{"Full queue. Maximum size limit reached."}
@@ -87,6 +104,26 @@ func (q *BytesQueue) Push(data []byte) (int, error) {
 	q.push(data, dataLen)
 
 	return index, nil
+}
+
+func (q *BytesQueue) growBacking(need int) {
+	size := len(q.array)
+	for size < need {
+		// Skip intermediate copies for small buffers. Limit the
+		// growth factor for large shards to bound unused space.
+		factor := 2
+		if size < 32<<10 {
+			factor = 4
+		}
+		if size > q.capacity/factor {
+			size = q.capacity
+			break
+		}
+		size *= factor
+	}
+	buf := make([]byte, size)
+	copy(buf, q.array[:q.rightMargin])
+	q.array = buf
 }
 
 func (q *BytesQueue) allocateAdditionalMemory(minimum int) {
@@ -175,7 +212,7 @@ func (q *BytesQueue) CheckGet(index int) error {
 
 // Capacity returns number of allocated bytes for queue
 func (q *BytesQueue) Capacity() int {
-	return q.capacity
+	return len(q.array)
 }
 
 // Len returns number of entries kept in queue
@@ -199,7 +236,7 @@ func (q *BytesQueue) peekCheckErr(index int) error {
 		return errInvalidIndex
 	}
 
-	if index+headerEntrySize >= len(q.array) {
+	if index+headerEntrySize > len(q.array) || index+headerEntrySize >= q.capacity {
 		return errIndexOutOfBounds
 	}
 	return nil
@@ -215,7 +252,7 @@ func (q *BytesQueue) peek(index int) ([]byte, int, error) {
 		return nil, 0, errInvalidIndex
 	}
 
-	if index+headerEntrySize >= len(q.array) {
+	if index+headerEntrySize > len(q.array) || index+headerEntrySize >= q.capacity {
 		return nil, 0, errIndexOutOfBounds
 	}
 
@@ -225,7 +262,7 @@ func (q *BytesQueue) peek(index int) ([]byte, int, error) {
 
 func (q *BytesQueue) availableSpaceAfterTail() int {
 	if q.tail >= q.head {
-		return q.capacity - q.tail
+		return len(q.array) - q.tail
 	}
 	return q.head - q.tail - minimumEmptyBlobSize
 }
