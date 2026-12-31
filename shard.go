@@ -79,6 +79,10 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 			return nil
 		}
 		if s.removeOldestEntry(NoSpace) != nil {
+			// A failed push has drained the queue. If this was an
+			// overwrite, the old record was marked deleted above,
+			// so removing it could not erase the original hash.
+			delete(s.hashmap, hashedKey)
 			s.lock.Unlock()
 			return fmt.Errorf("entry is bigger than max shard size")
 		}
