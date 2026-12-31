@@ -42,6 +42,9 @@ func NewBigCache(config Config) (*BigCache, error) {
 }
 
 func newBigCache(config Config, clock clock) (*BigCache, error) {
+	return createCache(config, clock, false)
+}
+func createCache(config Config, clock clock, protect bool) (*BigCache, error) {
 
 	if !isPowerOfTwo(config.Shards) {
 		return nil, fmt.Errorf("Shards number must be power of two")
@@ -73,6 +76,10 @@ func newBigCache(config Config, clock clock) (*BigCache, error) {
 
 	for i := 0; i < config.Shards; i++ {
 		cache.shards[i] = initNewShard(config, onRemove, clock)
+		if protect {
+			size := max(config.maximumShardSize(), cache.shards[i].entries.Capacity())
+			cache.shards[i].hot = &readProtection{words: make([]uint32, (size-1)/256+1)}
+		}
 	}
 
 	if config.CleanWindow > 0 {

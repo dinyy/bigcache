@@ -22,6 +22,7 @@ type cacheShard struct {
 	clock      clock
 	lifeWindow uint64
 
+	hot   *readProtection
 	stats Stats
 }
 
@@ -49,6 +50,9 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		s.collision()
 		return nil, ErrEntryNotFound
 	}
+	if s.hot != nil && s.hot.paused == 0 {
+		s.hot.read(itemIndex)
+	}
 	entry := readEntry(wrappedEntry)
 	s.lock.RUnlock()
 	s.hit()
@@ -56,11 +60,26 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 }
 
 func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
-	currentTimestamp := uint64(s.clock.epoch())
+	var currentTimestamp uint64
+	if s.hot == nil {
+		currentTimestamp = uint64(s.clock.epoch())
+	}
 
 	s.lock.Lock()
 
+	if s.hot != nil {
+		// Read the insertion clock under the same lock as the move.
+		currentTimestamp = uint64(s.clock.epoch())
+		s.expireMoved(currentTimestamp)
+	}
 	if previousIndex := s.hashmap[hashedKey]; previousIndex != 0 {
+		if s.hot != nil {
+			delete(s.hot.moved, hashedKey)
+			// Hash zero is also the tombstone marker.
+			if hashedKey == 0 {
+				delete(s.hashmap, hashedKey)
+			}
+		}
 		if previousEntry, err := s.entries.Get(int(previousIndex)); err == nil {
 			resetKeyFromEntry(previousEntry)
 		}
@@ -70,13 +89,21 @@ func (s *cacheShard) set(key string, hashedKey uint64, entry []byte) error {
 		s.onEvict(oldestEntry, currentTimestamp, s.removeOldestEntry)
 	}
 
+	moves := 0
 	w := wrapEntry(currentTimestamp, hashedKey, key, entry, &s.entryBuffer)
 
 	for {
 		if index, err := s.entries.Push(w); err == nil {
+			if s.hot != nil {
+				s.hot.clear(uint32(index))
+			}
 			s.hashmap[hashedKey] = uint32(index)
 			s.lock.Unlock()
 			return nil
+		}
+		if s.hot != nil && moves < maxMoves && s.rescue(currentTimestamp) {
+			moves++
+			continue
 		}
 		if s.removeOldestEntry(NoSpace) != nil {
 			s.lock.Unlock()
@@ -122,6 +149,9 @@ func (s *cacheShard) del(key string, hashedKey uint64) error {
 			return err
 		}
 
+		if s.hot != nil {
+			delete(s.hot.moved, hashedKey)
+		}
 		delete(s.hashmap, hashedKey)
 		s.onRemove(wrappedEntry, Deleted)
 		resetKeyFromEntry(wrappedEntry)
@@ -134,6 +164,9 @@ func (s *cacheShard) del(key string, hashedKey uint64) error {
 
 func (s *cacheShard) onEvict(oldestEntry []byte, currentTimestamp uint64, evict func(reason RemoveReason) error) bool {
 	oldestTimestamp := readTimestampFromEntry(oldestEntry)
+	if s.hot != nil && currentTimestamp < oldestTimestamp {
+		return false
+	}
 	if currentTimestamp-oldestTimestamp > s.lifeWindow {
 		evict(Expired)
 		return true
@@ -143,6 +176,9 @@ func (s *cacheShard) onEvict(oldestEntry []byte, currentTimestamp uint64, evict 
 
 func (s *cacheShard) cleanUp(currentTimestamp uint64) {
 	s.lock.Lock()
+	if s.hot != nil {
+		s.expireMoved(currentTimestamp)
+	}
 	for {
 		if oldestEntry, err := s.entries.Peek(); err != nil {
 			break
@@ -186,6 +222,18 @@ func (s *cacheShard) copyKeys() (keys []uint32, next int) {
 }
 
 func (s *cacheShard) removeOldestEntry(reason RemoveReason) error {
+	if s.hot != nil {
+		head, err := s.entries.Peek()
+		if err != nil {
+			return err
+		}
+		hash := readHashFromEntry(head)
+		if s.liveIndex(head, hash) == 0 {
+			_, err = s.entries.Pop()
+			return err
+		}
+		delete(s.hot.moved, hash)
+	}
 	oldest, err := s.entries.Pop()
 	if err == nil {
 		hash := readHashFromEntry(oldest)
@@ -201,6 +249,10 @@ func (s *cacheShard) reset(config Config) {
 	s.hashmap = make(map[uint64]uint32, config.initialShardSize())
 	s.entryBuffer = make([]byte, config.MaxEntrySize+headersSizeInBytes)
 	s.entries.Reset()
+	if s.hot != nil {
+		s.hot.moved = nil
+		s.hot.stale, s.hot.paused = 0, 0
+	}
 	s.lock.Unlock()
 }
 
