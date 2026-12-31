@@ -26,6 +26,9 @@ type cacheShard struct {
 }
 
 func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
+	return s.getInto(key, hashedKey, nil)
+}
+func (s *cacheShard) getInto(key string, hashedKey uint64, dst []byte) ([]byte, error) {
 	s.lock.RLock()
 	itemIndex := s.hashmap[hashedKey]
 
@@ -49,7 +52,7 @@ func (s *cacheShard) get(key string, hashedKey uint64) ([]byte, error) {
 		s.collision()
 		return nil, ErrEntryNotFound
 	}
-	entry := readEntry(wrappedEntry)
+	entry := readEntryInto(wrappedEntry, dst)
 	s.lock.RUnlock()
 	s.hit()
 	return entry, nil

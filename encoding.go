@@ -30,10 +30,18 @@ func wrapEntry(timestamp uint64, hash uint64, key string, entry []byte, buffer *
 }
 
 func readEntry(data []byte) []byte {
+	return readEntryInto(data, nil)
+}
+func readEntryInto(data, dst []byte) []byte {
 	length := binary.LittleEndian.Uint16(data[timestampSizeInBytes+hashSizeInBytes:])
 
 	// copy on read
-	dst := make([]byte, len(data)-headersSizeInBytes-int(length))
+	n := len(data) - headersSizeInBytes - int(length)
+	if dst == nil || cap(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
 	copy(dst, data[headersSizeInBytes+int(length):])
 
 	return dst

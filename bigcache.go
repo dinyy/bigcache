@@ -110,6 +110,15 @@ func (c *BigCache) Get(key string) ([]byte, error) {
 	return shard.get(key, hashedKey)
 }
 
+// GetInto copies the value for key into dst starting at offset zero.
+// It reuses dst when its capacity is sufficient, otherwise it allocates.
+// On error it returns nil and leaves dst untouched. A caller must not
+// reuse the backing array until it has finished consuming the result.
+func (c *BigCache) GetInto(key string, dst []byte) ([]byte, error) {
+	h := c.hash.Sum64(key)
+	return c.getShard(h).getInto(key, h, dst)
+}
+
 // Set saves entry under the key
 func (c *BigCache) Set(key string, entry []byte) error {
 	hashedKey := c.hash.Sum64(key)
